@@ -1,0 +1,44 @@
+name: Release
+on:
+  push:
+    tags: ["v*.*.*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Require a verified signed tag
+        run: |
+          ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG")
+          if [ "$(jq -r .object.type <<<"$ref")" != tag ]; then
+            echo "::error::$TAG is a lightweight tag. Create it with 'git tag -s'."
+            exit 1
+          fi
+          sha=$(jq -r .object.sha <<<"$ref")
+          verification=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .verification)
+          if [ "$(jq -r .verified <<<"$verification")" != true ]; then
+            echo "::error::$TAG signature is not verified: $(jq -r .reason <<<"$verification")"
+            exit 1
+          fi
+      - name: Run selftest
+        run: python3 splitter.py --selftest
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          awk -v v="${TAG#v}" '
+            /^## \[/ { if (found) exit; if (index($0, "## [" v "]") == 1) { found = 1; next } }
+            /^\[[^]]+\]: / { if (found) exit }
+            found
+          ' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::error::CHANGELOG.md has no section for ${TAG#v}."
+            exit 1
+          fi
+          printf '\n**Full changelog:** [CHANGELOG.md](%s/%s/blob/%s/CHANGELOG.md)\n' \
+            "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$TAG" >> notes.md
+      - name: Publish GitHub release
+        run: gh release create "$TAG" --verify-tag --title "$TAG" --notes-file notes.md
