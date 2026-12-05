@@ -1,0 +1,54 @@
+# AGENTS.md
+
+## Purpose
+
+A university library uploads every undergraduate thesis, master's thesis, and dissertation to its DSpace repository in two versions: the full text, kept private, and a public file.
+This project builds the public file, named `<stem>_NONFULLTEXT.pdf`.
+The public file holds five sections, in document order: cover, abstract, first chapter, last chapter, and bibliography.
+Everything else stays out: front matter such as approval sheets and prefaces, every middle chapter, and the appendices.
+
+The invariant that matters most: the discussion chapter never reaches the public file.
+Faculties place it differently, in Chapter IV in one template and Chapter V in another, so the code never reads chapter titles.
+It uses **positional selection**: keep the first and the last detected chapter, drop every chapter between them.
+A detection miss that shifts which chapter counts as "last" publishes the discussion, so judge every change to detection by what it does to the public file.
+
+## Files
+
+| File          | Role                                                                                                   |
+| ------------- | ------------------------------------------------------------------------------------------------------ |
+| `splitter.py` | Detection core and CLI. Pure functions over page text, plus the `pdftotext`/`qpdf` calls at the edges. |
+| `server.py`   | Stdlib HTTP front end for library staff on the LAN. Imports the core; holds no detection logic.        |
+
+`LABELS` and `SCANNED_WARNING` in `splitter.py` are the single source of truth for section names and the scan warning; both front ends read them.
+There is no git repository in this workspace.
+
+## Pipeline
+
+1. `read_pages`: `pdftotext -layout`, split on form feed, one string per page.
+2. `find_headings`: per page, match heading patterns line by line and emit `(page, kind, numeral)`; pages that look like a table of contents contribute no chapters.
+3. `propose_ranges`: turn headings into inclusive 1-based page ranges per `LABELS` key; `None` means the staff member fills that row in by hand.
+4. `emit_public_pdf`: join the ranges with `qpdf --pages`; `pdfseparate`/`pdfunite` is a CLI-only fallback.
+
+## Input quirks
+
+The input is real student PDFs from many faculty templates, in Indonesian, English, and Arabic.
+Each regex comment in `splitter.py` records the real thesis that forced it; read it before changing the pattern.
+
+- `pdftotext` transposes Arabic lam-alif ligatures (`المراجع` arrives as `املراجع`) and wraps right-to-left runs in invisible bidi controls. Arabic patterns match stems, and `BIDI` strips the controls before anchored matching.
+- Arabic chapters are numbered by word, so `ARABIC_CHAPTER` hits are numbered by order of appearance.
+- Contents pages repeat every heading; they are recognised by dot or ellipsis leaders, or by three or more chapters on one sheet.
+- Scanned pages carry no text layer and are invisible to detection; `scanned_pages` warns when they exceed 5% of the document.
+
+## Verifying a change
+
+Run `python3 splitter.py --selftest`; it prints `selftest ok` or fails on an assert.
+Every detection change ships with a new fixture in `selftest()` that fails before the change and passes after.
+Fixtures copy text exactly as `pdftotext` returned it, transposed Arabic and bidi controls included, so a test goes red if a pattern is "corrected" back to proper spelling.
+Against real PDFs: `python3 splitter.py <pdf>...`, add `--emit` to write the public file.
+
+## Conventions
+
+- Python stdlib only; external tools are `pdftotext` (poppler-utils) and `qpdf`.
+- All code, identifiers, error messages, CLI reports, and web UI text are in English.
+- Calls to `pdftotext` and `qpdf` carry `timeout=TIMEOUT`, because the PDFs are untrusted.
+- The web server has no authentication and binds to `127.0.0.1` by default; it is meant for the library LAN only.
