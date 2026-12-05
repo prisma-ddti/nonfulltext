@@ -38,10 +38,8 @@ from splitter import (
 )
 
 MAX_UPLOAD = 150 * 1024 * 1024
-KEEP_RESULTS = 40  # bounds disk use on a long-running server
+KEEP_RESULTS = 40
 
-# Read off LABELS rather than typed out again. The section list has changed
-# three times, and every time the lede was the piece left saying the old thing.
 SECTIONS = ", ".join(LABELS.values())
 
 PAGE = """<!doctype html>
@@ -103,8 +101,6 @@ PAGE = """<!doctype html>
 </html>
 """
 
-# Without JavaScript the form still posts exactly as before. The script only adds
-# the busy state and blocks a second submit while the first is running.
 FORM = """<form method="post" action="/inspect" enctype="multipart/form-data">
   <label for="file">Full-text PDF file</label>
   <input id="file" name="file" type="file" accept="application/pdf" required>
@@ -190,18 +186,13 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "ThesisSplitter/1.0"
     results: OrderedDict[str, tuple[Path, str]] = OrderedDict()
     results_lock = threading.Lock()
-    workdir: Path  # set by main() before the server starts
+    workdir: Path
 
     def reply(self, status, payload, ctype="text/html; charset=utf-8", filename=None):
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(payload)))
         if filename:
-            # An Arabic-titled thesis arrives with an Arabic filename, and
-            # http.server encodes headers as latin-1, so sending the name raw
-            # raises mid-response and the download dies with no error page.
-            # RFC 6266: filename* carries the real name, filename is the
-            # fallback for anything that does not read it.
             plain = "".join(
                 c for c in filename if " " <= c <= "~" and c not in '"\\'
             ).strip()
@@ -263,12 +254,11 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(400, form_page("No file uploaded. Please choose a PDF file."))
             return
 
-        # Never build a path from the browser-supplied name.
         upload = self.workdir / f"{uuid.uuid4().hex}.pdf"
         upload.write_bytes(blob)
         try:
             self.run_detection(name, upload)
-        except Exception as exc:  # pdftotext or qpdf refused the file
+        except Exception as exc:
             self.log_message("detection failed: %s", exc)
             self.reply(
                 400,
@@ -289,8 +279,6 @@ class Handler(BaseHTTPRequestHandler):
         for part in msg.iter_parts():
             filename = part.get_filename()
             payload = part.get_payload(decode=True)
-            # A nested multipart returns a Message here, not bytes. Treating that
-            # as "no file" lets do_POST answer 400 instead of failing on write.
             if filename and isinstance(payload, bytes):
                 return filename, payload
         return None, None
@@ -322,7 +310,7 @@ class Handler(BaseHTTPRequestHandler):
 
         self.reply(200, result_page(name, total, ranges, guessed, token, blank))
 
-    def log_message(self, format, *args):  # noqa: A002 — name fixed by the base class
+    def log_message(self, format, *args):  # noqa: A002
         sys.stderr.write(f"{self.address_string()} {format % args}\n")
 
 

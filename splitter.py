@@ -22,10 +22,8 @@ from pathlib import Path
 
 ROMAN = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100}
 
-# poppler and qpdf parse untrusted files. A malformed PDF must fail, not hang.
 TIMEOUT = 120
 
-# Shared with server.py so the two front ends cannot drift apart.
 LABELS = {
     "cover": "Cover",
     "abstract": "Abstract",
@@ -34,8 +32,6 @@ LABELS = {
     "bibliography": "Bibliography",
 }
 
-# A handful of blank separator pages is normal. A scanned section is a large
-# share of the document, so the signal is the proportion, not the count.
 SCANNED_SHARE = 0.05
 SCANNED_WARNING = (
     "{n} pages have no text layer and may be scanned. "
@@ -44,31 +40,12 @@ SCANNED_WARNING = (
 
 CHAPTER = re.compile(r"^\s*(?i:BAB)\s+([IVX]+|[ivx]+|l|\d+)\b")
 
-# Arabic-language theses number their chapters with a word, not a numeral, and
-# that word is the part pdftotext mangles (see BIDI below). Matching the marker
-# alone and numbering the hits by the order they appear sidesteps reading it.
-# A following word is required so a bare mention cannot match, but only its
-# first letter is tested: every ordinal carries the definite article, and in
-# "الفصل الأول" the article's own lam-alif is one of the pairs that gets
-# transposed, leaving "األ" where "ال" was written.
 ARABIC_CHAPTER = re.compile(r"^\s*الفصل\s+[اأإآ]")
 
-# The Arabic branch matches the stem, because the definite article is one of the
-# things the broken ligature mapping reorders: ملاحق arrives as مالحق on its own
-# and as املالحق once الـ is prefixed. Singular ملحق heads each numbered appendix.
 APPENDIX = re.compile(r"^\s*(LAMPIRAN|(?:ال|ا)?م[لا]+حق)\b", re.IGNORECASE)
 
-# pdftotext writes right-to-left runs wrapped in bidi control characters. They
-# are invisible, but they sit before the first letter, so every anchored pattern
-# fails until they are removed.
 BIDI = re.compile(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
-# These two are matched against the whole line, not its start. "ringkasan materi
-# pembelajaran" is body text; a line reading only "RINGKASAN" is a heading.
-#
-# The qualifier list is deliberately closed rather than "one or two more words".
-# An open suffix would let the body-text sentence back in, since it is also the
-# keyword followed by two words.
 ABSTRACT = re.compile(
     r"("
     r"EXECUTIVE\s+SUMMARY"
@@ -79,13 +56,6 @@ ABSTRACT = re.compile(
     re.IGNORECASE,
 )
 
-# Faculties spell the bibliography differently. DAFTAR RUJUKAN is as common as
-# DAFTAR PUSTAKA and was missed until a real thesis used it.
-#
-# The Arabic branch matches the stem راجع rather than the whole word, because
-# the definite article is exactly what the broken ligature mapping reorders:
-# "المراجع" comes out of pdftotext as "املراجع". The stem survives either way,
-# and it covers "قائمة المصادر والمراجع" as well.
 BIBLIOGRAPHY = re.compile(
     r"(DAFTAR\s+(PUSTAKA|RUJUKAN|REFERENSI|ACUAN)"
     r"|REFERENSI|REFERENCES|KEPUSTAKAAN|BIBLIOGRAFI"
@@ -93,35 +63,21 @@ BIBLIOGRAPHY = re.compile(
     re.IGNORECASE,
 )
 
-# A reference list is recognisable without its heading: years in brackets, DOIs,
-# URLs. Used only as a fallback when no heading is found.
 CITATION = re.compile(r"\(\d{4}[a-z]?\)|https?://|doi\.org", re.IGNORECASE)
 
-# Front matter that is never public, used only to bound the sections that are.
 FRONTMATTER = re.compile(
-    r"^\s*(" r"MOTT?O" r"|PERNYATAAN" r"|KATA\s+PENGANTAR"
-    # SAMPUL and JUDUL are deliberately absent: "HALAMAN SAMPUL" labels the
-    # inner title page, which belongs to the cover rather than bounding it.
+    r"^\s*("
+    r"MOTT?O"
+    r"|PERNYATAAN"
+    r"|KATA\s+PENGANTAR"
     r"|(HALAMAN|LEMBAR)\s+(PERSETUJUAN|PENGESAHAN|PERSEMBAHAN)"
     r"|DAFTAR\s+(ISI|TABEL|GAMBAR|LAMPIRAN|SINGKATAN|RIWAYAT\s+HIDUP)"
-    # Arabic front matter, needed only to close the abstract. Both spellings of
-    # istihlal are listed because pdftotext transposes the trailing lam-alif in
-    # some fonts and not others; guessing which one a thesis will use is what
-    # this list avoids.
     r"|إستهلال|إستهالل|استهلال|استهالل|االستهلال|االستهالل"
     r"|إهداء|اهداء|اإلهداء|االهداء"
     r")\b",
     re.IGNORECASE,
 )
 
-# The same heading text appears in the table of contents and on the real page,
-# so TOC entries have to be dropped. Matching dot leaders alone is what works:
-# an earlier version also required a trailing arabic number and missed every
-# front-matter entry, which is numbered in roman.
-#
-# Word turns a run of full stops into U+2026 as you type, so a contents list can
-# be led by ellipses, by full stops, or by both on alternating lines of the same
-# list. Two ellipses is already a leader; one is ordinary punctuation.
 TOC_LINE = re.compile(r"\.{6,}|…{2,}")
 
 
@@ -137,7 +93,7 @@ def roman_to_int(text):
 
 
 def read_pages(pdf_path):
-    """Page text, one entry per page, 0-indexed."""
+    """Return the text of each page as a list. Index 0 holds page 1."""
     result = subprocess.run(
         ["pdftotext", "-layout", str(pdf_path), "-"],
         capture_output=True,
@@ -153,17 +109,15 @@ def read_pages(pdf_path):
 
 
 def find_headings(pages):
-    """(page_number, kind, numeral) for every heading that is not a TOC entry."""
+    """Return a (page_number, kind, numeral) tuple for each heading.
+
+    A chapter on a table of contents page gets the kind "toc_chapter".
+    """
     found = []
     for index, text in enumerate(pages, start=1):
         page_chapters, others = [], []
         lines = [BIDI.sub("", line) for line in text.splitlines()]
 
-        # A page carrying dot leaders anywhere is part of the table of contents,
-        # so no chapter announced on it is real. Dropping TOC entries line by
-        # line is not enough: a contents page long enough to run over two or
-        # three sheets can put a chapter on a line whose leaders were lost in
-        # extraction, and the three-chapter guard below never sees three.
         contents = any(TOC_LINE.search(line) for line in lines)
 
         pos = 0
@@ -193,19 +147,9 @@ def find_headings(pages):
             elif FRONTMATTER.match(line):
                 others.append((index, "frontmatter", 0))
 
-        # A contents sheet is front matter in its own right, so it bounds the
-        # abstract. Marking it here means the front-matter list never has to
-        # carry a template's wording for Daftar Isi, Daftar Tabel and Daftar
-        # Gambar — which in an Arabic thesis are three more phrases whose
-        # ligatures come out transposed.
         if contents:
             others.append((index, "frontmatter", 0))
 
-        # A page announcing three or more chapters is a contents page too. This
-        # catches templates that right-align page numbers with tabs instead of
-        # dot leaders, where TOC_LINE finds nothing at all. Only CHAPTER needs the
-        # guard: ABSTRACT and BIBLIOGRAPHY are matched against the whole line, so a
-        # contents entry carrying a page number never matches them.
         if contents or len(page_chapters) >= 3:
             for _, num in page_chapters:
                 found.append((index, "toc_chapter", num))
@@ -215,8 +159,6 @@ def find_headings(pages):
                     found.append((index, "chapter", num))
         found.extend(others)
 
-    # Word-numbered chapters were parked at 0 above. Pages are walked in order,
-    # so the order they were appended in is the order they appear in the thesis.
     sequence = 0
     toc_sequence = 0
     seen_body_chapter = False
@@ -237,13 +179,19 @@ def find_headings(pages):
 
 
 def scanned_pages(pages):
-    """Pages with no usable text layer, or 0 when too few to mean anything."""
+    """Return the number of pages with no usable text layer.
+
+    Return 0 when this number is not more than SCANNED_SHARE of all pages.
+    """
     blank = sum(1 for page in pages if len(page.strip()) < 50)
     return blank if blank > len(pages) * SCANNED_SHARE else 0
 
 
 def guess_bibliography_start(pages, first, last):
-    """First page in the window that reads like a reference list."""
+    """Return the first page from first to last that looks like a reference list.
+
+    Return None when no page in this window looks like a reference list.
+    """
     for page in range(first, last + 1):
         hits = sum(1 for line in pages[page - 1].splitlines() if CITATION.search(line))
         if hits >= 3:
@@ -252,16 +200,12 @@ def guess_bibliography_start(pages, first, last):
 
 
 def propose_ranges(pages, headings):
-    """Page ranges for the five public sections, plus the keys that were guessed.
+    """Return the page range of each public section and the set of estimated keys.
 
-    None where detection failed, so the staff member fills that one row in by hand.
+    A range is None when detection fails.
+    The staff member then enters that range manually.
     """
     total = len(pages)
-    # A chapter cannot start before its predecessor. Walking the numbers in
-    # order and taking the first occurrence past the previous chapter's page
-    # discards cross-references in body text ("...diuraikan pada BAB V") without
-    # needing a threshold, and tolerates a missing chapter whose heading page
-    # was scanned.
     occurrences = {}
     for page, kind, numeral in headings:
         if kind == "chapter":
@@ -276,11 +220,6 @@ def propose_ranges(pages, headings):
     ordered = sorted(chapters)
     first_chapter_page = chapters.get(1) or (chapters[ordered[0]] if ordered else None)
 
-    # The public body chapter is the last one. Every faculty writes its own
-    # template, so it is headed PENUTUP, KESIMPULAN DAN SARAN, RINGKASAN or
-    # something else again, and in an Arabic-language thesis it is headed in
-    # Arabic. Taking it by position means the title is never read, and no list
-    # of accepted titles has to be kept complete.
     last_chapter_page = chapters[ordered[-1]] if ordered else None
 
     max_toc_chapter = max((n for _, k, n in headings if k == "toc_chapter"), default=0)
@@ -291,16 +230,11 @@ def propose_ranges(pages, headings):
         first_chapter = first_chapter_page
         last_chapter = None if max_toc_chapter > ordered[-1] else last_chapter_page
 
-    # The abstract is front matter, so a match after the first chapter is body
-    # text or an appendix reprint, never the abstract itself.
     abstract_pages = sorted(
         p
         for p, k, _ in headings
         if k == "abstract" and (first_chapter_page is None or p < first_chapter_page)
     )
-    # The appendix follows the body. A "DAFTAR LAMPIRAN" listing in the front
-    # matter is not it, and taking that one as the boundary leaves the real
-    # appendix sitting inside the bibliography range.
     appendix_page = next(
         (
             p
@@ -322,8 +256,6 @@ def propose_ranges(pages, headings):
     ranges = {}
     guessed = set()
 
-    # Fallback: no heading found, so look for the reference list by shape in the
-    # gap between the last chapter and the appendices.
     if bibliography_page is None and last_chapter:
         window_end = (appendix_page - 1) if appendix_page else total
         if window_end > last_chapter:
@@ -333,21 +265,11 @@ def propose_ranges(pages, headings):
             if bibliography_page:
                 guessed.add("bibliography")
 
-    # Every heading is a boundary, including the front matter that stays
-    # private. Bounding on those keeps Lembar Pengesahan, Kata Pengantar and
-    # Daftar Riwayat Hidup out of the public file without detecting them as
-    # sections in their own right.
     bounds = sorted({p for p, _, _ in headings})
 
-    # Cover is the first page, by decision. An inner title page repeats the
-    # outer one and adds nothing to the public file.
     ranges["cover"] = (1, 1)
 
     if abstract_pages:
-        # With nothing after it to bound against, stop at the last abstract
-        # heading rather than running to the end of the document. A thesis whose
-        # body is in another script matches no other keyword, and without this
-        # the abstract swallows every remaining page.
         after = [p for p in bounds if p > abstract_pages[-1]]
         stop = min(after) if after else abstract_pages[-1] + 1
         ranges["abstract"] = (abstract_pages[0], stop - 1)
@@ -384,7 +306,7 @@ def propose_ranges(pages, headings):
 
 
 def emit_public_pdf(pdf_path, ranges):
-    """One PDF holding every public section, in document order."""
+    """Write one PDF that holds all public sections in document order."""
     spans = [span for span in ranges.values() if span]
     spec = ",".join(f"{a}-{b}" for a, b in spans)
     out = pdf_path.with_name(pdf_path.stem + "_NONFULLTEXT.pdf")
@@ -400,10 +322,6 @@ def emit_public_pdf(pdf_path, ranges):
             raise RuntimeError(f"qpdf failed: {result.stderr.strip()}")
         return out, spec
 
-    # poppler fallback so the probe runs where qpdf is absent. Same pages, but
-    # splitting and re-uniting drops resource sharing and inflates the file
-    # several times over. Fine for checking content, wrong for production —
-    # which stays on qpdf.
     with tempfile.TemporaryDirectory() as tmp:
         for first, last in spans:
             subprocess.run(
@@ -461,7 +379,6 @@ def report(pdf_path, emit=False):
 
 def selftest():
     pages = [""] * 60
-    # Title text is arbitrary and is never matched. Only structural keywords are.
     pages[0] = "TOPIK PENELITIAN YANG BERBEDA TIAP MAHASISWA\nSKRIPSI"
     pages[1] = "TOPIK PENELITIAN YANG BERBEDA TIAP MAHASISWA\nHALAMAN SAMPUL"
     pages[2] = "MOTTO\nPergilah ke pangkuan Tuhan ..."
@@ -470,25 +387,22 @@ def selftest():
     pages[5] = "ABSTRACT\nThis study examines ..."
     pages[6] = (
         "DAFTAR ISI\n"
-        "ABSTRAK ............................. vii\n"  # roman, the case that broke
+        "ABSTRAK ............................. vii\n"
         "BAB I PENDAHULUAN ................... 1\n"
         "DAFTAR PUSTAKA ..................... 120\n"
     )
-    pages[7] = (  # contents page with tab alignment, no dot leaders
+    pages[7] = (
         "BAB I PENDAHULUAN\t1\n"
         "BAB II TINJAUAN PUSTAKA\t10\n"
         "BAB III METODE PENELITIAN\t30\n"
     )
-    # A contents list running onto a second sheet, this one led by ellipses
-    # only. Without them the entry counts as a chapter, and being the earlier
-    # occurrence of BAB I it takes the chapter from the real page 10.
     pages[8] = "BAB I PENDAHULUAN……………………………………………… 1"
     pages[9] = "BAB I\nPENDAHULUAN\n1.1 Latar Belakang"
-    pages[11] = "BAB V akan menguraikan simpulan dari penelitian ini."  # cross-ref
+    pages[11] = "BAB V akan menguraikan simpulan dari penelitian ini."
     pages[19] = "BAB II\nTINJAUAN PUSTAKA"
-    pages[24] = "menyusun ringkasan materi pembelajaran untuk siswa"  # not a heading
+    pages[24] = "menyusun ringkasan materi pembelajaran untuk siswa"
     pages[39] = "BAB V\nPENUTUP"
-    pages[49] = "DAFTAR RUJUKAN"  # the spelling that broke detection
+    pages[49] = "DAFTAR RUJUKAN"
     pages[54] = "LAMPIRAN"
 
     headings = find_headings(pages)
@@ -505,13 +419,9 @@ def selftest():
     assert ranges["abstract"] == (5, 6), ranges["abstract"]
     assert ranges["first_chapter"] == (10, 19), ranges["first_chapter"]
     assert ranges["last_chapter"] == (40, 49), ranges["last_chapter"]
-    assert ranges["bibliography"] == (50, 54), ranges[
-        "bibliography"
-    ]  # stops before LAMPIRAN
+    assert ranges["bibliography"] == (50, 54), ranges["bibliography"]
     assert not guessed, guessed
 
-    # Fallback: strip the heading and the reference list must still be found by
-    # its shape.
     headless = list(pages)
     headless[49] = (
         "Beghetto, R. A. (2007). Toward a broader conception.\n"
@@ -523,41 +433,31 @@ def selftest():
     assert ranges2["bibliography"] == (50, 54), ranges2["bibliography"]
     assert guessed2 == {"bibliography"}, guessed2
 
-    # A "DAFTAR LAMPIRAN" listing in the front matter must not be taken for the
-    # appendix, or the bibliography runs past it to the end of the document.
     early = list(pages)
     early[18] = "LAMPIRAN\nLampiran 1 Dokumentasi"
     ranges3, _ = propose_ranges(early, find_headings(early))
     assert ranges3["bibliography"] == (50, 54), ranges3["bibliography"]
 
-    # Qualified headings count. A sentence opening with the same word does not.
     variants = [""] * 20
     variants[4] = "RINGKASAN PENELITIAN\nPenelitian ini membahas ..."
     variants[5] = "SUMMARY\nThis study examines ..."
-    variants[6] = "KATA PENGANTAR\nPuji syukur ..."  # bounds the block
+    variants[6] = "KATA PENGANTAR\nPuji syukur ..."
     variants[8] = "ringkasan hasil belajar siswa selama satu semester"
     variants[9] = "BAB I\nPENDAHULUAN"
     ranges5, _ = propose_ranges(variants, find_headings(variants))
     assert ranges5["abstract"] == (5, 6), ranges5["abstract"]
 
-    # An abstract with nothing after it stops at its own heading, not at the end
-    # of the document.
     lonely = [""] * 40
     lonely[6] = "ABSTRAK\nPenelitian ini membahas ..."
     lonely[7] = "ABSTRACT\nThis study examines ..."
     ranges4, _ = propose_ranges(lonely, find_headings(lonely))
     assert ranges4["abstract"] == (7, 8), ranges4["abstract"]
 
-    # An Arabic-language thesis. Every heading here is spelled the way pdftotext
-    # actually returned it from EXAMPLE_4, transposed ligatures and all, so the
-    # test fails if the patterns are ever tightened back to correct Arabic:
-    # "الأول" arrives as "األول", "المراجع" as "املراجع", "ملاحق" as "مالحق".
-    # The bidi controls wrapping each run are copied verbatim for the same reason.
     arabic = [""] * 40
     arabic[5] = "‫ملخص البحث‬\nهتدف هذا البحث إىل وصف تطبيق"
     arabic[6] = "ABSTRAK\nPenelitian ini membahas ..."
     arabic[8] = "‫إستهالل‬\nبِس ِم هللا"
-    arabic[11] = (  # contents page, dropped on its dot leaders
+    arabic[11] = (
         "‫الفصل األول اساسيات البحث 1 ......................‬\n"
         "‫قائمة املراجع 66 ................................‬\n"
     )
@@ -579,18 +479,9 @@ def selftest():
     assert ranges6["abstract"] == (6, 8), ranges6["abstract"]
     assert ranges6["first_chapter"] == (16, 26), ranges6["first_chapter"]
     assert ranges6["last_chapter"] == (31, 34), ranges6["last_chapter"]
-    assert ranges6["bibliography"] == (35, 37), ranges6[
-        "bibliography"
-    ]  # stops before مالحق
+    assert ranges6["bibliography"] == (35, 37), ranges6["bibliography"]
     assert not guessed6, guessed6
 
-    # A second Arabic thesis, EXAMPLE_7. Same language, different output, which
-    # is why both fixtures are kept: مستخلص where the first wrote ملخص, the
-    # definite article present where the first left it off, and a contents page
-    # spread over several sheets. That last one is the trap — only two chapters
-    # land on this sheet, under the three-chapter guard, and their dot leaders
-    # were lost in extraction. The sheet has to be recognised by the leaders its
-    # other lines still carry.
     arabic7 = [""] * 40
     arabic7[5] = "‫مستخلص البحث‬\nهدف هذا البحث"
     arabic7[6] = "ABSTRACT\nThis study examines ..."
@@ -615,16 +506,8 @@ def selftest():
     assert ranges7["abstract"] == (6, 8), ranges7["abstract"]
     assert ranges7["first_chapter"] == (17, 27), ranges7["first_chapter"]
     assert ranges7["last_chapter"] == (34, 36), ranges7["last_chapter"]
-    assert ranges7["bibliography"] == (37, 39), ranges7[
-        "bibliography"
-    ]  # stops before املالحق
+    assert ranges7["bibliography"] == (37, 39), ranges7["bibliography"]
 
-    # EXAMPLE_8. Five contents sheets sit between the abstract and BAB I, headed
-    # حمتوايت البحث and قائمة اجلداول — Daftar Isi and Daftar Tabel, transposed.
-    # Nothing in the front-matter list matches them, so the abstract ran to the
-    # first chapter. A sheet carrying dot leaders bounds it whatever it is
-    # called. The English abstract here is headed "Abstrack", which matches no
-    # pattern at all and does not need to: the range spans it either way.
     arabic8 = [""] * 40
     arabic8[9] = "‫مستخلص البحث‬\nهدف هذا البحث"
     arabic8[10] = "Abstrack\nThis study examines ..."

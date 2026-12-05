@@ -30,7 +30,7 @@ There is no git repository in this workspace.
 ## Input quirks
 
 The input is real student PDFs from many faculty templates, in Indonesian, English, and Arabic.
-Each regex comment in `splitter.py` records the real thesis that forced it; read it before changing the pattern.
+The source carries no comments. Before changing a pattern, read `git log -p -S '<pattern>' -- splitter.py`: the comments that commit `641c8b6` held record the real thesis that forced each pattern.
 
 - `pdftotext` transposes Arabic lam-alif ligatures (`المراجع` arrives as `املراجع`) and wraps right-to-left runs in invisible bidi controls. Arabic patterns match stems, and `BIDI` strips the controls before anchored matching.
 - Arabic chapters are numbered by word, so `ARABIC_CHAPTER` hits are numbered by order of appearance.
