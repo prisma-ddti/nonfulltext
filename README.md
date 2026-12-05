@@ -79,6 +79,27 @@ Use it only on a trusted library LAN or intranet.
 The server accepts uploads of 150 MB or less.
 It keeps the 40 most recent output files and deletes older files automatically.
 
+### Docker
+
+Each release publishes a distroless image to `ghcr.io/prisma-ddti/nonfulltext`.
+Start it with the hardened settings in `docker-compose.yaml`:
+
+```bash
+docker compose up -d
+```
+
+The server then listens on port 8787 of the host.
+Compose reads `NONFULLTEXT_INSTITUTION` from `.env`, if the file exists.
+
+### Output Metadata
+
+The public file keeps the title and author of the full-text PDF, marks itself as the non-fulltext version, and names this tool as its producer.
+To add the institution name, set `NONFULLTEXT_INSTITUTION`, or put it in `.env` and load that file first:
+
+```bash
+set -a; . ./.env; set +a; python3 server.py
+```
+
 ## Limitations
 
 - The tool cannot detect sections on scanned pages that have no embedded text layer.
