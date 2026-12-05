@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
+  <defs>
+    <pattern id="hatch" width="14" height="14" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="14" height="14" fill="#0a6535"/>
+      <rect width="4" height="14" fill="#107c41"/>
+    </pattern>
+  </defs>
+
+  <rect width="1280" height="640" fill="#054e28"/>
+
+  <g font-family="Inter, sans-serif" transform="translate(0 -30)">
+    <text x="96" y="228" font-size="76" font-weight="700" letter-spacing="-1.9" fill="#ffffff">Thesis Non-Fulltext Splitter</text>
+    <text font-size="32" fill="#c2e3d0">
+      <tspan x="96" y="297">Generates the public non-full-text version of a thesis PDF,</tspan>
+      <tspan x="96" y="342">with the discussion chapter removed.</tspan>
+    </text>
+
+    <g>
+      <rect x="96" y="409" width="17.6" height="76" rx="6" fill="#70be90"/>
+      <rect x="117.6" y="409" width="52.8" height="76" rx="6" fill="url(#hatch)"/>
+      <rect x="174.4" y="409" width="35.2" height="76" rx="6" fill="#70be90"/>
+      <rect x="213.6" y="409" width="52.8" height="76" rx="6" fill="url(#hatch)"/>
+      <rect x="270.4" y="409" width="176" height="76" rx="6" fill="#70be90"/>
+      <rect x="450.4" y="409" width="352" height="76" rx="6" fill="url(#hatch)"/>
+      <rect x="806.4" y="409" width="176" height="76" rx="6" fill="#70be90"/>
+      <rect x="986.4" y="409" width="88" height="76" rx="6" fill="#70be90"/>
+      <rect x="1078.4" y="409" width="105.6" height="76" rx="6" fill="url(#hatch)"/>
+
+      <text x="358.4" y="454" font-size="20" font-weight="500" text-anchor="middle" fill="#032d17">First chapter</text>
+      <rect x="499.4" y="431" width="254" height="32" rx="4" fill="#032d17"/>
+      <text x="626.4" y="454" font-size="20" font-weight="500" text-anchor="middle" fill="#c2e3d0">Middle chapters, private</text>
+      <text x="894.4" y="454" font-size="20" font-weight="500" text-anchor="middle" fill="#032d17">Last chapter</text>
+    </g>
+
+    <g font-size="22" fill="#9ad1b1">
+      <rect x="96" y="508" width="34" height="20" rx="4" fill="#70be90"/>
+      <text x="142" y="525">In the public PDF</text>
+      <rect x="382" y="508" width="34" height="20" rx="4" fill="url(#hatch)"/>
+      <text x="428" y="525">Stays private</text>
+    </g>
+  </g>
+</svg>
