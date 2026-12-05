@@ -5,6 +5,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-06
+
+### Changed
+
+- `docker-compose.yaml` limits the service to one CPU core.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added
@@ -39,6 +45,7 @@ First public release.
 - `qpdf` page joining, with a `pdfseparate` and `pdfunite` fallback for the CLI.
 - `--selftest` option that runs the built-in fixture suite.
 
-[Unreleased]: https://github.com/prisma-ddti/nonfulltext/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/prisma-ddti/nonfulltext/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/prisma-ddti/nonfulltext/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/prisma-ddti/nonfulltext/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/prisma-ddti/nonfulltext/releases/tag/v0.1.0
