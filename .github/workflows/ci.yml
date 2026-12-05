@@ -2,7 +2,13 @@ name: CI
 on:
   push:
     branches: [main]
+    paths:
+      - "**.py"
+      - .github/workflows/ci.yml
   pull_request:
+    paths:
+      - "**.py"
+      - .github/workflows/ci.yml
 permissions:
   contents: read
 jobs:
