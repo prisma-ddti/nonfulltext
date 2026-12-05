@@ -1,32 +1,53 @@
 # Thesis Non-Fulltext Splitter
 
 Thesis Non-Fulltext Splitter extracts the five public sections (`Cover`, `Abstract`, `First Chapter`, `Last Chapter`, and `Bibliography`) from full-text thesis PDFs and writes `<stem>_NONFULLTEXT.pdf` for DSpace repositories.
-Everything else is excluded, including front matter (such as approval sheets and prefaces), middle/discussion chapters, and appendices.
+The tool excludes all other pages: front matter (such as approval sheets and prefaces), all middle chapters including the discussion chapter, and appendices.
 
 ## How Detection Works
 
-- The tool runs `pdftotext -layout` to inspect text page by page.
-- Positional selection keeps the first and last detected chapters and drops everything between them so chapter title variations across faculties never matter.
-- Safety guards suppress chapter ranges when fewer than two chapters are detected, suppress the last chapter when the table of contents lists a higher chapter number than the body, ignore mid-page chapter references, and warn when more than 5% of pages have no text layer (likely scanned).
+- The tool runs `pdftotext -layout` and reads the text of each page.
+- Positional selection keeps the first and the last detected chapter and drops all chapters between them.
+  Thus chapter titles, which differ between faculties, have no effect on the selection.
+- Safety guards:
+    - If the tool detects fewer than two chapters, it leaves the chapter ranges empty for manual entry.
+    - If the table of contents lists a higher chapter number than the body, the tool leaves the last chapter range empty.
+    - The tool ignores chapter references in the middle of a page.
+    - If more than 5% of the pages have no text layer (likely scanned), the tool shows a warning.
 - Detection supports Indonesian, English, and Arabic theses, including `pdftotext` bidi control characters and transposed Arabic ligatures.
 
 ## Requirements
 
-- Python 3 (standard library only, no third-party packages).
-- `poppler-utils` (`pdftotext`; `pdfseparate` and `pdfunite` serve as a CLI fallback when `qpdf` is unavailable).
-- `qpdf` (required for `server.py`, and recommended for `splitter.py --emit` to preserve shared PDF resources and produce smaller files).
+The package names are the same on Debian-based and RPM-based distributions.
+
+| Package         | Role                                                                                                                                   |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `python3`       | Runs `splitter.py` and `server.py`. The tool uses only the standard library.                                                           |
+| `poppler-utils` | Supplies `pdftotext`. It also supplies `pdfseparate` and `pdfunite`, which the CLI uses when `qpdf` is not installed.                  |
+| `qpdf`          | `server.py` needs it. `splitter.py --emit` also uses it when available, because it keeps shared PDF resources and makes smaller files. |
+
+Debian and Ubuntu (`.deb`):
+
+```bash
+sudo apt install python3 poppler-utils qpdf
+```
+
+Fedora and RHEL (`.rpm`):
+
+```bash
+sudo dnf install python3 poppler-utils qpdf
+```
 
 ## Usage
 
 ### CLI
 
-Inspect detected page ranges without writing output files:
+Show the detected page ranges without writing output files:
 
 ```bash
 python3 splitter.py examples/*.pdf
 ```
 
-Write `<stem>_NONFULLTEXT.pdf` alongside each input file:
+Write `<stem>_NONFULLTEXT.pdf` next to each input file:
 
 ```bash
 python3 splitter.py --emit examples/thesis.pdf
@@ -40,28 +61,33 @@ python3 splitter.py --selftest
 
 ### Web UI
 
-Start the local web server (binds to `127.0.0.1:8787` by default):
+Start the local web server.
+By default, it binds to `127.0.0.1:8787`:
 
 ```bash
 python3 server.py
 ```
 
-Bind to all interfaces on a custom port for library LAN access:
+To give access on the library LAN, bind to all interfaces on a custom port:
 
 ```bash
 python3 server.py --host 0.0.0.0 --port 8787
 ```
 
-The web server has no authentication and is intended only for a trusted library LAN or intranet.
-Uploads are limited to 150 MB, and generated output files are evicted automatically after 40 stored results.
+The web server has no authentication.
+Use it only on a trusted library LAN or intranet.
+The server accepts uploads of 150 MB or less.
+It keeps the 40 most recent output files and deletes older files automatically.
 
 ## Limitations
 
-- Scanned pages without an embedded text layer cannot be detected automatically and must be filled in manually.
+- The tool cannot detect sections on scanned pages that have no embedded text layer.
+  For these pages, enter the page ranges manually.
 
 > [!IMPORTANT]
-> Always review detected page ranges before publishing, especially when a faculty merges discussion and conclusion into a single final chapter.
+> Always review the detected page ranges before publishing, especially when a faculty merges discussion and conclusion into a single final chapter.
 
 ## License
 
-Licensed under the Apache License, Version 2.0; see [LICENSE](LICENSE).
+This project uses the Apache License, Version 2.0.
+See [LICENSE](LICENSE).
