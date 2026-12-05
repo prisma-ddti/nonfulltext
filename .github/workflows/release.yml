@@ -42,3 +42,41 @@ jobs:
             "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$TAG" >> notes.md
       - name: Publish GitHub release
         run: gh release create "$TAG" --verify-tag --title "$TAG" --notes-file notes.md
+  image:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build image
+        run: |
+          version=${TAG#v}
+          docker build \
+            --label org.opencontainers.image.version="$version" \
+            --label org.opencontainers.image.revision="$GITHUB_SHA" \
+            -t "$IMAGE:$version" -t "$IMAGE:${version%.*}" -t "$IMAGE:latest" .
+      - name: Check binaries inside the image
+        run: |
+          docker run --rm --entrypoint /usr/bin/pdftotext "$IMAGE:latest" -v
+          docker run --rm --entrypoint /usr/bin/qpdf "$IMAGE:latest" --version
+          docker run --rm --entrypoint /usr/bin/python3 "$IMAGE:latest" /app/splitter.py --selftest
+      - name: Push image to ghcr.io
+        id: push
+        run: |
+          docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
+          docker push --all-tags "$IMAGE"
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:latest")
+          echo "digest=${digest#*@}" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
