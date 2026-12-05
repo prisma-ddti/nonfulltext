@@ -460,7 +460,7 @@ class Handler(BaseHTTPRequestHandler):
         ranges, guessed = propose_ranges(pages, find_headings(pages))
         token = None
         if any(ranges.values()):
-            out, _ = emit_public_pdf(upload, ranges)
+            out, _ = emit_public_pdf(upload, ranges, total)
             keep = self.workdir / f"{uuid.uuid4().hex}.pdf"
             out.replace(keep)
             token = keep.stem

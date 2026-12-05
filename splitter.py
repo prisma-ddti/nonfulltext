@@ -13,16 +13,23 @@ bibliography), and prints the detected page ranges. Pass --emit to write
 Requires poppler-utils (pdftotext) and, for --emit, qpdf (or pdfunite).
 """
 
+import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROMAN = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100}
 
 TIMEOUT = 120
+
+REPOSITORY_URL = "https://github.com/prisma-ddti/nonfulltext"
+PRODUCER = f"Thesis Non-Fulltext Splitter ({REPOSITORY_URL})"
+INSTITUTION_ENV = "NONFULLTEXT_INSTITUTION"
 
 LABELS = {
     "cover": "Cover",
@@ -305,21 +312,109 @@ def propose_ranges(pages, headings):
     return ranges, guessed
 
 
-def emit_public_pdf(pdf_path, ranges):
-    """Write one PDF that holds all public sections in document order."""
+def pdf_date(moment):
+    """Return the moment as a PDF date string, for example D:20261206103005+07'00'."""
+    offset = moment.strftime("%z")
+    return f"D:{moment:%Y%m%d%H%M%S}{offset[:3]}'{offset[3:]}'"
+
+
+def public_info(info, spec, source_pages, institution, moment):
+    """Return the Info dictionary of the public PDF, in qpdf JSON form.
+
+    The result keeps every entry of the source dictionary.
+    It sets Subject, Producer, and ModDate, and it adds the page audit entries.
+    It adds the Institution entry only when institution is not empty.
+    """
+    origin = f" from {institution}" if institution else ""
+    updated = dict(info)
+    updated.update(
+        {
+            "/Subject": f"u:Public non-fulltext version{origin}: "
+            + ", ".join(LABELS.values()),
+            "/Producer": f"u:{PRODUCER}",
+            "/ModDate": f"u:{pdf_date(moment)}",
+            "/NonFulltextPages": f"u:{spec}",
+            "/NonFulltextSourcePages": f"u:{source_pages}",
+        }
+    )
+    if institution:
+        updated["/Institution"] = f"u:{institution}"
+    return updated
+
+
+def institution_name(raw):
+    """Return the institution name without outer spaces and one pair of outer quotes.
+
+    A .env file needs the quotes for the shell, but docker --env-file keeps them.
+    """
+    value = raw.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1].strip()
+    return value
+
+
+def run_qpdf(*args):
+    result = subprocess.run(
+        ["qpdf", *args], capture_output=True, text=True, timeout=TIMEOUT
+    )
+    if result.returncode not in (0, 3):
+        raise RuntimeError(f"qpdf failed: {result.stderr.strip()}")
+    return result.stdout
+
+
+def read_objects(pdf_path, *refs):
+    selectors = [
+        "--json-object=" + (ref if ref == "trailer" else ref.split()[0]) for ref in refs
+    ]
+    dump = json.loads(
+        run_qpdf("--json=2", "--json-key=qpdf", *selectors, str(pdf_path))
+    )
+    return dump["qpdf"]
+
+
+def write_metadata(pdf_path, spec, source_pages):
+    """Set the public Info dictionary in place and remove the XMP metadata stream."""
+    header, objects = read_objects(pdf_path, "trailer")
+    trailer = objects["trailer"]["value"]
+    root = trailer["/Root"]
+    info_ref = trailer.get("/Info")
+    found = read_objects(pdf_path, *filter(None, (root, info_ref)))[1]
+
+    catalog = dict(found[f"obj:{root}"]["value"])
+    catalog.pop("/Metadata", None)
+    update = {f"obj:{root}": {"value": catalog}}
+
+    info = found[f"obj:{info_ref}"]["value"] if info_ref else {}
+    if not info_ref:
+        info_ref = f"{header['maxobjectid'] + 1} 0 R"
+        update["trailer"] = {"value": {**trailer, "/Info": info_ref}}
+
+    institution = institution_name(os.environ.get(INSTITUTION_ENV, ""))
+    moment = datetime.now().astimezone()
+    update[f"obj:{info_ref}"] = {
+        "value": public_info(info, spec, source_pages, institution, moment)
+    }
+
+    with tempfile.TemporaryDirectory() as tmp:
+        patch = Path(tmp) / "metadata.json"
+        patch.write_text(json.dumps({"qpdf": [header, update]}))
+        run_qpdf(str(pdf_path), f"--update-from-json={patch}", "--replace-input")
+
+
+def emit_public_pdf(pdf_path, ranges, source_pages):
+    """Write one PDF that holds all public sections in document order.
+
+    With qpdf, the output also gets the public Info dictionary from write_metadata.
+    """
     spans = [span for span in ranges.values() if span]
     spec = ",".join(f"{a}-{b}" for a, b in spans)
     out = pdf_path.with_name(pdf_path.stem + "_NONFULLTEXT.pdf")
 
     if shutil.which("qpdf"):
-        result = subprocess.run(
-            ["qpdf", str(pdf_path), "--pages", str(pdf_path), spec, "--", str(out)],
-            capture_output=True,
-            text=True,
-            timeout=TIMEOUT,
-        )
-        if result.returncode not in (0, 3) or not out.exists():
-            raise RuntimeError(f"qpdf failed: {result.stderr.strip()}")
+        run_qpdf(str(pdf_path), "--pages", str(pdf_path), spec, "--", str(out))
+        if not out.exists():
+            raise RuntimeError("qpdf failed: no output file")
+        write_metadata(out, spec, source_pages)
         return out, spec
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -371,7 +466,7 @@ def report(pdf_path, emit=False):
             missed.append(label)
 
     if emit:
-        out, spec = emit_public_pdf(pdf_path, ranges)
+        out, spec = emit_public_pdf(pdf_path, ranges, len(pages))
         print(f"  → {out.name}  ({spec})")
 
     return not missed
@@ -637,6 +732,36 @@ def selftest():
     assert r_outline["abstract"] == (2, 3), r_outline["abstract"]
     assert r_outline["first_chapter"] == (4, 16), r_outline["first_chapter"]
     assert r_outline["last_chapter"] == (17, 20), r_outline["last_chapter"]
+
+    moment = datetime(2026, 12, 6, 10, 30, 5, tzinfo=timezone(timedelta(hours=7)))
+    assert pdf_date(moment) == "D:20261206103005+07'00'", pdf_date(moment)
+
+    source_info = {"/Title": "u:Judul Skripsi", "/Producer": "u:Microsoft Word"}
+    info = public_info(source_info, "1-1,5-6", 60, "", moment)
+    assert info["/Title"] == "u:Judul Skripsi", info
+    assert info["/Producer"] == f"u:{PRODUCER}", info
+    assert REPOSITORY_URL in info["/Producer"], info
+    assert info["/Subject"] == (
+        "u:Public non-fulltext version: "
+        "Cover, Abstract, First Chapter, Last Chapter, Bibliography"
+    ), info
+    assert info["/NonFulltextPages"] == "u:1-1,5-6", info
+    assert info["/NonFulltextSourcePages"] == "u:60", info
+    assert info["/ModDate"] == "u:D:20261206103005+07'00'", info
+    assert "/Institution" not in info, info
+    assert source_info["/Producer"] == "u:Microsoft Word", "source dict mutated"
+
+    assert institution_name(' "Universitas Contoh" ') == "Universitas Contoh"
+    assert institution_name("'Universitas Contoh'") == "Universitas Contoh"
+    assert institution_name("Universitas Contoh") == "Universitas Contoh"
+    assert institution_name('"Universitas') == '"Universitas'
+    assert institution_name("") == ""
+
+    named = public_info({}, "1-1", 60, "Universitas Contoh", moment)
+    assert named["/Institution"] == "u:Universitas Contoh", named
+    assert named["/Subject"].startswith(
+        "u:Public non-fulltext version from Universitas Contoh: "
+    ), named
 
     print("selftest ok")
 
