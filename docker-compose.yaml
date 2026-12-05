@@ -17,4 +17,4 @@ services:
     cpus: 1
     mem_limit: 1g
     pids_limit: 64
-    restart: always
+    restart: unless-stopped
