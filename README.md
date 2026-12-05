@@ -58,7 +58,9 @@ Uploads are limited to 150 MB, and generated output files are evicted automatica
 ## Limitations
 
 - Scanned pages without an embedded text layer cannot be detected automatically and must be filled in manually.
-- Always review detected page ranges before publishing, especially when a faculty merges discussion and conclusion into a single final chapter.
+
+> [!IMPORTANT]
+> Always review detected page ranges before publishing, especially when a faculty merges discussion and conclusion into a single final chapter.
 
 ## License
 

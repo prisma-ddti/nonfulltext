@@ -1,6 +1,4 @@
-# AGENTS.md
-
-## Purpose
+# Project Overview
 
 A university library uploads every undergraduate thesis, master's thesis, and dissertation to its DSpace repository in two versions: the full text, kept private, and a public file.
 This project builds the public file, named `<stem>_NONFULLTEXT.pdf`.
