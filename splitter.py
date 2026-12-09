@@ -756,14 +756,18 @@ def report(pdf_path, emit=False, watermark=None, metadata=False):
     if metadata:
         from metadata import extract_metadata
 
-        meta = extract_metadata(pdf_path, ranges, headings, len(pages))
-        print(f"  Title    {meta.title or 'not found'}")
-        print(f"  Author   {meta.author or 'not found'}")
-        print("  Abstract (ID)")
-        for line in (meta.abstract_id or "not found").splitlines():
-            print(f"    {line}" if line else "")
-        if meta.warnings:
-            print("  ! review: " + ", ".join(meta.warnings))
+        try:
+            meta = extract_metadata(pdf_path, ranges, headings, len(pages))
+        except Exception as error:
+            print(f"  ! metadata failed: {error}")
+        else:
+            print(f"  Title    {meta.title or 'not found'}")
+            print(f"  Author   {meta.author or 'not found'}")
+            print("  Abstract (ID)")
+            for line in (meta.abstract_id or "not found").splitlines():
+                print(f"    {line}" if line else "")
+            if meta.warnings:
+                print("  ! review: " + ", ".join(meta.warnings))
 
     return not missed
 
