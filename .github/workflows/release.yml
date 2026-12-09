@@ -26,7 +26,9 @@ jobs:
             exit 1
           fi
       - name: Run selftest
-        run: python3 splitter.py --selftest
+        run: |
+          python3 splitter.py --selftest
+          python3 metadata.py --selftest
       - name: Extract release notes from CHANGELOG.md
         run: |
           awk -v v="${TAG#v}" '
@@ -68,6 +70,7 @@ jobs:
           docker run --rm --entrypoint /usr/bin/pdftotext "$IMAGE:latest" -v
           docker run --rm --entrypoint /usr/bin/qpdf "$IMAGE:latest" --version
           docker run --rm --entrypoint /usr/bin/python3 "$IMAGE:latest" /app/splitter.py --selftest
+          docker run --rm --entrypoint /usr/bin/python3 "$IMAGE:latest" /app/metadata.py --selftest
       - name: Push image to ghcr.io
         id: push
         run: |
