@@ -5,13 +5,15 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from itertools import pairwise
 from pathlib import Path
+from statistics import median
 from xml.sax.saxutils import escape
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from splitter import BIDI, LIST_HEADING, TIMEOUT
+from splitter import APPENDIX, ARABIC_CHAPTER, BIDI, CHAPTER, LIST_HEADING, TIMEOUT
 
 
 @dataclass(frozen=True)
@@ -294,10 +296,10 @@ def _title_lines(page: PageLayout) -> list[str]:
     return picked
 
 
-def _recall(title: str, page: PageLayout) -> float:
-    wanted = set(TOKEN.findall(title.lower()))
-    have = set(TOKEN.findall(" ".join(l.text for l in page.lines).lower()))
-    return len(wanted & have) / len(wanted)
+def _recall(wanted_text: str, text: str) -> float:
+    wanted = set(TOKEN.findall(wanted_text.lower()))
+    have = set(TOKEN.findall(text.lower()))
+    return len(wanted & have) / len(wanted) if wanted else 0.0
 
 
 def extract_title(layout_pages: list[PageLayout]) -> tuple[str, list[str]]:
@@ -317,7 +319,10 @@ def extract_title(layout_pages: list[PageLayout]) -> tuple[str, list[str]]:
             )
         ]
         if sources and TOKEN.search(title.lower()):
-            if max(_recall(title, p) for p in sources) < 0.70:
+            if (
+                max(_recall(title, " ".join(l.text for l in p.lines)) for p in sources)
+                < 0.70
+            ):
                 warnings.append("cover_fallback_mismatch")
     return title, warnings
 
@@ -573,25 +578,264 @@ def extract_author(layout_pages: list[PageLayout]) -> tuple[str, list[str]]:
     return format_author_dspace(base)
 
 
+ID_ABSTRACT_HEAD = re.compile(
+    r"(?:ABSTRAK(?:SI)?|RINGKASAN|INTISARI)(?:\s+(?:PENELITIAN|SKRIPSI|TESIS|DISERTASI"
+    r"|EKSEKUTIF|BAHASA\s+INDONESIA))?\s*[:.]?",
+    re.IGNORECASE,
+)
+EN_ABSTRACT_HEAD = re.compile(r"(?:ABSTRACT|ABSTRACK)\s*[:.]?", re.IGNORECASE)
+KEYWORDS_LINE = re.compile(
+    r"Kata[\s\-]*(?:kata[\s\-]*)?kunci\s*(?:[:;=.\-]|$)|Keywords?\s*(?:[:;=.\-]|$)"
+    r"|\u0627\u0644\u0643\u0644\u0645\u0627\u062a\s+(?:\u0627\u0644\u0645\u0641\u062a\u0627\u062d\u064a\u0629|\u0627\u0644\u062f\u0627\u0644\u0629)",
+    re.IGNORECASE,
+)
+INLINE_KEYWORDS = re.compile(r"\bKata\s+Kunci\s*:", re.IGNORECASE)
+FOREIGN_ABSTRACT_HEAD = re.compile(
+    r"(?:ABSTRACT|ABSTRACK|SUMMARY|SUMARRY|EXECUTIVE\s+SUMMARY)\s*[:.]?"
+    r"|(?:\u0645\u0644\u062e\u0635|\u0645\u0633\u062a\u062e\u0644\u0635)(?:\s+\S+)?",
+    re.IGNORECASE,
+)
+SECTION_HEAD = re.compile(
+    r"KATA\s+PENGANTAR|PRAKATA|BIODATA|MOTTO|PERSEMBAHAN|(?:DAFTAR|LEMBAR|HALAMAN|BAB)\s+\S"
+)
+KEY_VALUE = re.compile(
+    r"(?:Nama|NIM|NPM|NRP|Judul|(?:Dosen\s+)?Pembimbing)\b[^:]{0,20}:", re.IGNORECASE
+)
+SUPERVISOR = re.compile(
+    r"\b(?:Pembimbing|Promotor|Supervisor|Advisor)\b", re.IGNORECASE
+)
+PROSE_MARKER = re.compile(
+    r"penelitian ini|bertujuan|hasil penelitian|metode yang digunakan", re.IGNORECASE
+)
+NIM_LABEL = re.compile(r"\b(?:NIM|NPM)\b", re.IGNORECASE)
+YEAR_RANGE = re.compile(r"\d{4}\s*-\s*\d{4}")
+ID_WORDS = frozenset(
+    "yang dan di ini itu dengan untuk dari dalam pada adalah tidak akan oleh sebagai"
+    " atau bahwa juga dapat ke tersebut serta karena".split()
+)
+EN_WORDS = frozenset(
+    "the of and to in is are was were for with that this by on as from be an which"
+    " these using".split()
+)
+
+
+def _language_hits(text: str) -> tuple[int, int]:
+    words = re.findall(r"[^\W\d_]+", text.lower())
+    return sum(w in ID_WORDS for w in words), sum(w in EN_WORDS for w in words)
+
+
+def _abstract_stop(text: str) -> bool:
+    return bool(
+        KEYWORDS_LINE.match(text)
+        or FOREIGN_ABSTRACT_HEAD.fullmatch(text)
+        or STANDALONE_HEAD.fullmatch(text)
+        or LIST_HEADING.fullmatch(text)
+        or SECTION_HEAD.match(text)
+        or (
+            not text[:1].islower()
+            and (
+                CHAPTER.match(text)
+                or ARABIC_CHAPTER.match(text)
+                or APPENDIX.match(text)
+            )
+        )
+    )
+
+
+def _abstract_rows(
+    layout_pages: list[PageLayout], index: int, start: int, list_pages: set[int]
+) -> list[tuple[int, VisualLine]]:
+    rows = []
+    for page in layout_pages[index : index + 3]:
+        if page is not layout_pages[index] and (
+            page.number in list_pages or _head_matches(page, APPROVAL_HEAD, 3)
+        ):
+            break
+        for line in page.lines[start:]:
+            text = line.text.strip()
+            if _abstract_stop(text):
+                return rows
+            cut = INLINE_KEYWORDS.search(text)
+            if cut:
+                head = text[: cut.start()].rstrip()
+                if head:
+                    rows.append((page.number, replace(line, text=head)))
+                return rows
+            rows.append((page.number, line))
+        start = 0
+    return rows
+
+
+def _has_nim(text: str) -> bool:
+    return bool(NIM_LABEL.search(text)) or any(
+        sum(c.isdigit() for c in m.group()) >= 8 and not YEAR_RANGE.fullmatch(m.group())
+        for m in DIGIT_RUN.finditer(text)
+    )
+
+
+def _is_preamble(lines: list[VisualLine], cover_title: str, cover_author: str) -> bool:
+    text = " ".join(l.text.strip() for l in lines)
+    nim, supervisor = _has_nim(text), bool(SUPERVISOR.search(text))
+    if len(text) > 650 or (PROSE_MARKER.search(text) and not (nim or supervisor)):
+        return False
+    cue = bool(COVER_CUE.search(text))
+    return (
+        supervisor
+        or any(KEY_VALUE.match(l.text.strip()) for l in lines)
+        or (nim and cue)
+        or (
+            _recall(cover_title, text) >= 0.75
+            and (_recall(cover_author, text) >= 0.75 or cue)
+        )
+    )
+
+
+def _gap_limit(gaps: list[float], heights: list[float]) -> float:
+    return (median(gaps) if gaps else 0.0) + max(4.0, 0.35 * median(heights))
+
+
+def _strip_preamble(
+    rows: list[tuple[int, VisualLine]], cover_title: str, cover_author: str
+) -> list[tuple[int, VisualLine]]:
+    first = [line for number, line in rows if number == rows[0][0]] if rows else []
+    if not first:
+        return rows
+    left, right = min(l.x0 for l in first), max(l.x1 for l in first)
+    limit = _gap_limit(
+        [b.y0 - a.y1 for a, b in pairwise(first)], [l.y1 - l.y0 for l in first]
+    )
+    blocks = [[first[0]]]
+    for a, b in pairwise(first):
+        opens = b.x0 - left >= 12.0 and a.x0 - left < 12.0 and right - b.x1 < 12.0
+        if b.y0 - a.y1 > limit or opens:
+            blocks.append([])
+        blocks[-1].append(b)
+    skip = 0
+    for block in blocks:
+        if not _is_preamble(block, cover_title, cover_author):
+            break
+        skip += len(block)
+    return rows[skip:]
+
+
+def _paragraphs(rows: list[tuple[int, VisualLine]]) -> list[str]:
+    by_page = defaultdict(list)
+    for number, line in rows:
+        by_page[number].append(line)
+    lefts = {n: sorted(l.x0 for l in ls)[len(ls) // 4] for n, ls in by_page.items()}
+    rights = {n: max(l.x1 for l in ls) for n, ls in by_page.items()}
+    limit = _gap_limit(
+        [b.y0 - a.y1 for (m, a), (n, b) in pairwise(rows) if m == n],
+        [l.y1 - l.y0 for _, l in rows],
+    )
+    groups = [[rows[0][1].text]]
+    for (m, prev), (n, cur) in pairwise(rows):
+        indented = cur.x0 - lefts[n] >= 12.0
+        fits = rights[m] - prev.x1 <= cur.words[0].x1 - cur.words[0].x0 + 5.0
+        if m != n:
+            split = indented or not fits
+        else:
+            split = (
+                indented
+                or cur.y0 - prev.y1 > limit
+                or (prev.text.endswith((".", "!", "?")) and not fits)
+            )
+        if split:
+            groups.append([])
+        groups[-1].append(cur.text)
+    return [join_wrapped_lines(g) for g in groups]
+
+
+def _abstract_text(
+    layout_pages: list[PageLayout],
+    index: int,
+    start: int,
+    list_pages: set[int],
+    cover_title: str,
+    cover_author: str,
+) -> str:
+    rows = _strip_preamble(
+        _abstract_rows(layout_pages, index, start, list_pages),
+        cover_title,
+        cover_author,
+    )
+    if not rows:
+        return ""
+    kept = []
+    for paragraph in _paragraphs(rows):
+        id_hits, en_hits = _language_hits(paragraph)
+        if en_hits >= 4 and en_hits > id_hits * 2:
+            break
+        kept.append(paragraph)
+    text = "\n\n".join(kept)
+    id_hits, en_hits = _language_hits(text)
+    return text if text and id_hits >= en_hits else ""
+
+
+def extract_abstract_id(
+    layout_pages: list[PageLayout],
+    list_pages: set[int],
+    cover_title: str = "",
+    cover_author: str = "",
+) -> tuple[str, list[str]]:
+    pages = [
+        (i, p)
+        for i, p in enumerate(layout_pages)
+        if p.number not in list_pages and not _head_matches(p, APPROVAL_HEAD, 3)
+    ]
+    for heading, warnings in (
+        (ID_ABSTRACT_HEAD, []),
+        (EN_ABSTRACT_HEAD, ["abstract_heading_fallback"]),
+    ):
+        hits = [
+            (i, j)
+            for i, p in pages
+            for j, l in enumerate(p.lines)
+            if heading.fullmatch(l.text.strip())
+        ]
+        for i, j in hits:
+            text = _abstract_text(
+                layout_pages, i, j + 1, list_pages, cover_title, cover_author
+            )
+            id_hits, en_hits = _language_hits(text)
+            if text and (not warnings or (id_hits >= 5 and id_hits > en_hits * 2)):
+                return text, warnings
+        if hits:
+            break
+    return "", ["abstract_not_found"]
+
+
 def _fixture_xml(pages) -> str:
-    """Build bbox-layout XML from [(width, height, [(x0, y0, x1, y1, text), ...]), ...]."""
+    """Build bbox-layout XML from [(width, height, [(x0, y0, x1, y1, text), ...]), ...].
+
+    A row's text is either a string, whose words are spread proportionally
+    across the row, or a list of explicit (x0, x1, word) boxes.
+    """
     out = ["<html><body><doc>"]
     for width, height, rows in pages:
         out.append(f'<page width="{width}" height="{height}"><flow>')
         for x0, y0, x1, y1, text in rows:
-            words = text.split(" ")
-            total = sum(len(w) for w in words) + len(words) - 1
+            boxes = text
+            if isinstance(text, str):
+                words = text.split(" ")
+                total = sum(len(w) for w in words) + len(words) - 1
+                boxes, pos = [], 0
+                for word in words:
+                    boxes.append(
+                        (
+                            x0 + (x1 - x0) * pos / total,
+                            x0 + (x1 - x0) * (pos + len(word)) / total,
+                            word,
+                        )
+                    )
+                    pos += len(word) + 1
             attrs = f'xMin="{x0}" yMin="{y0}" xMax="{x1}" yMax="{y1}"'
             out.append(f"<block {attrs}><line {attrs}>")
-            pos = 0
-            for word in words:
-                wx0 = x0 + (x1 - x0) * pos / total
-                wx1 = x0 + (x1 - x0) * (pos + len(word)) / total
+            for wx0, wx1, word in boxes:
                 out.append(
                     f'<word xMin="{wx0}" yMin="{y0}" xMax="{wx1}" yMax="{y1}">'
                     f"{escape(word)}</word>"
                 )
-                pos += len(word) + 1
             out.append("</line></block>")
         out.append("</flow></page>")
     out.append("</doc></body></html>")
@@ -950,6 +1194,268 @@ def selftest() -> None:
                 format_author_dspace(raw),
             )
 
+    def abstract_pages(pages, width=600, height=800, start_page=1):
+        return parse_bbox_layout(
+            _fixture_xml([(width, height, rows) for rows in pages]), start_page
+        )
+
+    def para(x0, y, x1, text, h=12.0):
+        return (x0, y, x1, y + h, text)
+
+    def first_word(x0, width, x1, text):
+        head, *rest = text.split(" ")
+        step = (x1 - x0 - width) / len(rest)
+        return [(x0, x0 + width, head)] + [
+            (x0 + width + step * i + 3, x0 + width + step * (i + 1), word)
+            for i, word in enumerate(rest)
+        ]
+
+    def test_abstract_strips_preamble_without_supervisor_label():
+        body = [
+            "Pertumbuhan lalu lintas kendaraan berat pada ruas jalan kabupaten terus meningkat",
+            "setiap tahun dan mempercepat kerusakan perkerasan lentur yang telah dibangun.",
+            "Kerusakan tersebut berupa retak, lubang, dan alur yang mengganggu kenyamanan serta",
+            "keselamatan pengguna jalan. Penelitian ini bertujuan menilai kondisi perkerasan",
+            "dengan metode Pavement Condition Index dan menentukan jenis penanganan yang tepat.",
+            "Hasil penelitian menunjukkan bahwa kondisi jalan termasuk kategori sedang dengan",
+            "nilai rata-rata 58 sehingga diperlukan pemeliharaan berkala.",
+        ]
+        rows = [
+            (284.5, 45.0, 353.3, 57.5, "RINGKASAN"),
+            para(
+                119.2,
+                64.2,
+                518.7,
+                "Ahmad Nur\u2019i Saputra, 221 0105 1 099, Program Studi Teknik Sipil, Fakultas Teknik",
+                12.5,
+            ),
+            para(
+                119.2,
+                77.2,
+                518.6,
+                "Universitas Islam Malang, Evaluasi Kondisi Perkerasan Jalan Menggunakan Metode",
+                12.5,
+            ),
+            para(
+                119.2,
+                90.2,
+                518.9,
+                "Pavement Condition Index Pada Ruas Jalan Contoh Kabupaten Contoh: Ir. H.",
+                12.5,
+            ),
+            para(119.2, 103.1, 190.0, "Sutrisno, M.T.", 12.5),
+        ]
+        x1s = [518.7, 518.5, 518.8, 518.5, 518.6, 518.6, 330.0]
+        rows += [
+            para(119.2, 154.1 + 19.4 * i, x1, text, 12.5)
+            for i, (x1, text) in enumerate(zip(x1s, body))
+        ]
+        rows += [
+            para(
+                119.2,
+                154.1 + 19.4 * 7,
+                438.5,
+                "Kata kunci : Perkerasan Lentur, Pavement Condition Index, Pemeliharaan Jalan",
+                12.5,
+            ),
+            para(300.0, 760.0, 312.0, "xii", 12.5),
+        ]
+        pages = abstract_pages([rows], 612, 792)
+        assert extract_abstract_id(pages, set()) == (" ".join(body), [])
+
+    def test_abstract_stacked_with_english():
+        indonesian = [
+            "Penelitian ini mengkaji pengaruh kadar air terhadap kuat tekan beton",
+            "yang dibuat dengan agregat daur ulang dari limbah konstruksi di kota.",
+        ]
+        english = [
+            "This research studies the effect of water content on the compressive",
+            "strength of concrete made with recycled aggregate from the city.",
+        ]
+        pages = abstract_pages(
+            [
+                [
+                    para(270, 60, 330, "ABSTRAK"),
+                    para(100, 100, 500, indonesian[0]),
+                    para(100, 118, 420, indonesian[1]),
+                    para(270, 300, 330, "ABSTRACT"),
+                    para(100, 340, 500, english[0]),
+                    para(100, 358, 420, english[1]),
+                ]
+            ]
+        )
+        assert extract_abstract_id(pages, set()) == (" ".join(indonesian), [])
+
+    def test_abstract_knuth_plass_paragraphs():
+        pages = abstract_pages(
+            [
+                [
+                    para(270, 60, 330, "ABSTRAK"),
+                    para(
+                        100,
+                        100,
+                        500,
+                        "Kajian ini membahas sistem drainase di kawasan permukiman",
+                    ),
+                    para(
+                        100, 118, 420, "padat yang sering tergenang setiap musim hujan."
+                    ),
+                    para(
+                        100,
+                        136,
+                        200,
+                        first_word(100, 82, 200, "Penelitian dilakukan."),
+                    ),
+                    para(
+                        100,
+                        154,
+                        500,
+                        first_word(
+                            100,
+                            45,
+                            500,
+                            "Metode survei lapangan digunakan untuk mengukur dimensi saluran",
+                        ),
+                    ),
+                    para(100, 172, 300, "dan kapasitas debit di lokasi studi."),
+                ]
+            ]
+        )
+        expected = (
+            "Kajian ini membahas sistem drainase di kawasan permukiman padat yang "
+            "sering tergenang setiap musim hujan. Penelitian dilakukan.\n\n"
+            "Metode survei lapangan digunakan untuk mengukur dimensi saluran dan "
+            "kapasitas debit di lokasi studi."
+        )
+        result = extract_abstract_id(pages, set())
+        assert result == (expected, []), result
+
+    def test_abstract_skips_approval_page():
+        body = "Penelitian ini menilai kinerja saluran drainase di kawasan kampus."
+        pages = abstract_pages(
+            [
+                [
+                    para(240, 70, 380, "HALAMAN PENGESAHAN"),
+                    para(270, 92, 345, "ABSTRAK"),
+                    para(90, 126, 540, "EVALUASI SISTEM DRAINASE DI KAWASAN KAMPUS"),
+                    para(270, 334, 350, "Disusun Oleh :"),
+                    para(260, 354, 360, "Budi Santoso"),
+                ],
+                [para(270, 60, 330, "ABSTRAK"), para(100, 100, 480, body)],
+            ]
+        )
+        assert extract_abstract_id(pages, set()) == (body, [])
+
+    def test_abstract_spans_two_pages():
+        first = [
+            "Banjir tahunan di daerah aliran sungai kecil menimbulkan kerugian yang",
+            "besar bagi warga sehingga diperlukan kajian kapasitas tampungan dengan",
+        ]
+        second = [
+            "menggunakan data curah hujan harian selama sepuluh tahun terakhir.",
+        ]
+        pages = abstract_pages(
+            [
+                [
+                    para(270, 60, 330, "ABSTRAK"),
+                    para(100, 600, 500, first[0]),
+                    para(100, 618, 499, first[1]),
+                ],
+                [
+                    para(100, 80, 450, second[0]),
+                    para(100, 120, 400, "Kata Kunci : Banjir, Tampungan, Curah Hujan"),
+                ],
+            ],
+            start_page=10,
+        )
+        assert extract_abstract_id(pages, set()) == (" ".join(first + second), [])
+
+    def test_abstract_keeps_line_end_dashes():
+        pages = abstract_pages(
+            [
+                [
+                    para(270, 60, 330, "ABSTRAK"),
+                    para(
+                        100,
+                        100,
+                        500,
+                        "Penelitian ini memodelkan jaringan drainase dengan EPA SWMM\u2013",
+                    ),
+                    para(
+                        100,
+                        118,
+                        500,
+                        "Based dan analisis profil muka air sungai menggunakan HEC-",
+                    ),
+                    para(100, 136, 300, "RAS di kawasan hilir kota."),
+                ]
+            ]
+        )
+        expected = (
+            "Penelitian ini memodelkan jaringan drainase dengan EPA SWMM\u2013Based dan "
+            "analisis profil muka air sungai menggunakan HEC-RAS di kawasan hilir kota."
+        )
+        assert extract_abstract_id(pages, set()) == (expected, [])
+
+    def test_abstract_keeps_prose_lead_paragraph():
+        lead = [
+            "Penelitian ini bertujuan menganalisis kinerja simpang bersinyal pada jalan",
+            "contoh di sekitar kampus Universitas Contoh yang padat pada jam sibuk.",
+        ]
+        second = [
+            "Hasil analisis menunjukkan derajat kejenuhan simpang telah melampaui",
+            "batas sehingga diperlukan pengaturan ulang waktu siklus lampu lalu lintas.",
+        ]
+        pages = abstract_pages(
+            [
+                [
+                    para(270, 60, 330, "ABSTRAK"),
+                    para(100, 100, 500, lead[0]),
+                    para(100, 118, 400, lead[1]),
+                    para(130, 136, 500, second[0]),
+                    para(100, 154, 380, second[1]),
+                ]
+            ]
+        )
+        result = extract_abstract_id(
+            pages,
+            set(),
+            "Analisis Kinerja Simpang Bersinyal Jalan Contoh",
+            "Budi Santoso",
+        )
+        expected = " ".join(lead) + "\n\n" + " ".join(second)
+        assert result == (expected, []), result
+
+    def test_abstract_english_heading_fallback():
+        body = [
+            "Penelitian ini menguji kekuatan sambungan baut pada rangka atap baja ringan",
+            "yang dipasang di gedung sekolah dengan beban angin dari arah samping.",
+        ]
+        pages = abstract_pages(
+            [
+                [
+                    para(270, 60, 330, "ABSTRACT"),
+                    para(100, 100, 500, body[0]),
+                    para(100, 118, 420, body[1]),
+                ]
+            ]
+        )
+        result = extract_abstract_id(pages, set())
+        assert result == (" ".join(body), ["abstract_heading_fallback"]), result
+
+    def test_abstract_not_found():
+        pages = abstract_pages([[para(100, 100, 400, "KATA PENGANTAR")]])
+        assert extract_abstract_id(pages, set()) == ("", ["abstract_not_found"])
+
+    test_abstract_strips_preamble_without_supervisor_label()
+    test_abstract_stacked_with_english()
+    test_abstract_knuth_plass_paragraphs()
+    test_abstract_skips_approval_page()
+    test_abstract_spans_two_pages()
+    test_abstract_keeps_line_end_dashes()
+    test_abstract_keeps_prose_lead_paragraph()
+    test_abstract_english_heading_fallback()
+    test_abstract_not_found()
     test_author_cover_cross_checked()
     test_author_adopts_secondary_spelling()
     test_author_centered_nim_fallback()
