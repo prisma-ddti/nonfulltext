@@ -14,6 +14,7 @@ reverse proxy already serves the intranet.
 
 import argparse
 import html
+import os
 import shutil
 import sys
 import tempfile
@@ -764,6 +765,27 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write(f"{self.address_string()} {format % args}\n")
 
 
+def load_dotenv(path):
+    """Load KEY=VALUE pairs from path into os.environ without overwriting existing keys."""
+    if not path.is_file():
+        return
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if key:
+            os.environ.setdefault(key, value)
+
+
 def main(argv):
     parser = argparse.ArgumentParser(
         description="Web front end for thesis section detection.",
@@ -786,6 +808,9 @@ def main(argv):
         if not shutil.which(tool):
             print(f"{tool} not found. Please install it first.", file=sys.stderr)
             return 1
+
+    load_dotenv(Path.cwd() / ".env")
+    load_dotenv(Path(__file__).resolve().parent / ".env")
 
     with tempfile.TemporaryDirectory(prefix="thesis-splitter-") as tmp:
         Handler.workdir = Path(tmp)
