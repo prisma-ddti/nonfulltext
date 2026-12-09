@@ -9,18 +9,25 @@ or appendices, and prints the detected page ranges. Pass --emit to write
 
     python3 splitter.py examples/*.pdf
     python3 splitter.py --emit examples/thesis.pdf
+    python3 splitter.py --emit --watermark assets/watermark.png examples/thesis.pdf
     python3 splitter.py --selftest
 
 Requires poppler-utils (pdftotext) and, for --emit, qpdf (or pdfunite).
+With qpdf, watermarking is disabled by default; enable it with
+NONFULLTEXT_WATERMARK=true (using assets/watermark.png or
+NONFULLTEXT_WATERMARK_PATH) or --watermark <path>.
 """
 
 import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
+import zlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -31,6 +38,12 @@ TIMEOUT = 120
 REPOSITORY_URL = "https://github.com/prisma-ddti/nonfulltext"
 PRODUCER = f"Thesis Non-Fulltext Splitter ({REPOSITORY_URL})"
 INSTITUTION_ENV = "NONFULLTEXT_INSTITUTION"
+WATERMARK_ENV = "NONFULLTEXT_WATERMARK"
+WATERMARK_PATH_ENV = "NONFULLTEXT_WATERMARK_PATH"
+DEFAULT_WATERMARK = Path(__file__).resolve().parent / "assets" / "watermark.png"
+
+_PNG_CACHE = {}
+_PNG_CACHE_LOCK = threading.Lock()
 
 LABELS = {
     "front_matter": "Front Matter",
@@ -405,10 +418,268 @@ def write_metadata(pdf_path, spec, source_pages):
         run_qpdf(str(pdf_path), f"--update-from-json={patch}", "--replace-input")
 
 
-def emit_public_pdf(pdf_path, ranges, source_pages):
+def parse_bool_env(name, raw):
+    """Return True or False from a boolean environment variable string."""
+    value = institution_name(raw).lower()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("", "0", "false", "no", "off"):
+        return False
+    raise ValueError(f"invalid boolean value for {name}: {raw!r}")
+
+
+def resolve_watermark(explicit=None):
+    """Return the watermark path to apply, or None when disabled."""
+    if explicit is not None:
+        return Path(explicit)
+    if WATERMARK_ENV not in os.environ or not parse_bool_env(
+        WATERMARK_ENV, os.environ[WATERMARK_ENV]
+    ):
+        return None
+    if WATERMARK_PATH_ENV in os.environ:
+        raw_path = institution_name(os.environ[WATERMARK_PATH_ENV])
+        if raw_path:
+            return Path(raw_path)
+    return DEFAULT_WATERMARK if DEFAULT_WATERMARK.is_file() else None
+
+
+def decode_png(png_path):
+    """Return (width, height, color_space, color_zlib, alpha_zlib) for a PNG."""
+    path = Path(png_path)
+    stat = path.stat()
+    key = (str(path.resolve()), stat.st_mtime_ns, stat.st_size)
+    with _PNG_CACHE_LOCK:
+        cached = _PNG_CACHE.get(key)
+        if cached is not None:
+            return cached
+
+    data = path.read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError(f"not a PNG file: {path}")
+
+    pos = 8
+    width = height = bit_depth = color_type = interlace = 0
+    idat = bytearray()
+    while pos < len(data):
+        length, ctype = struct.unpack(">I4s", data[pos : pos + 8])
+        chunk = data[pos + 8 : pos + 8 + length]
+        if ctype == b"IHDR":
+            width, height, bit_depth, color_type, _, _, interlace = struct.unpack(
+                ">IIBBBBB", chunk
+            )
+        elif ctype == b"IDAT":
+            idat.extend(chunk)
+        elif ctype == b"IEND":
+            break
+        pos += 12 + length
+
+    if bit_depth != 8 or interlace != 0 or color_type not in (0, 2, 4, 6):
+        raise ValueError(
+            f"unsupported PNG format (bit_depth={bit_depth}, "
+            f"color_type={color_type}, interlace={interlace})"
+        )
+
+    bpp = {0: 1, 2: 3, 4: 2, 6: 4}[color_type]
+    stride = width * bpp
+    raw = zlib.decompress(bytes(idat))
+    pixels = bytearray(height * stride)
+    prev = bytearray(stride)
+    idx = 0
+    out_pos = 0
+    for _ in range(height):
+        ftype = raw[idx]
+        idx += 1
+        row = bytearray(raw[idx : idx + stride])
+        idx += stride
+        if ftype == 1:
+            for i in range(bpp, stride):
+                row[i] = (row[i] + row[i - bpp]) & 255
+        elif ftype == 2:
+            for i in range(stride):
+                row[i] = (row[i] + prev[i]) & 255
+        elif ftype == 3:
+            for i in range(stride):
+                left = row[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((left + prev[i]) >> 1)) & 255
+        elif ftype == 4:
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                p = a + b - c
+                pa = abs(p - a)
+                pb = abs(p - b)
+                pc = abs(p - c)
+                pr = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
+                row[i] = (row[i] + pr) & 255
+        elif ftype != 0:
+            raise ValueError(f"unsupported PNG filter type: {ftype}")
+        pixels[out_pos : out_pos + stride] = row
+        out_pos += stride
+        prev = row
+
+    if color_type == 6:
+        color_space = "DeviceRGB"
+        total = width * height
+        color_bytes = bytearray(total * 3)
+        color_bytes[0::3] = pixels[0::4]
+        color_bytes[1::3] = pixels[1::4]
+        color_bytes[2::3] = pixels[2::4]
+        alpha_bytes = pixels[3::4]
+    elif color_type == 2:
+        color_space = "DeviceRGB"
+        color_bytes = pixels
+        alpha_bytes = None
+    elif color_type == 4:
+        color_space = "DeviceGray"
+        color_bytes = pixels[0::2]
+        alpha_bytes = pixels[1::2]
+    else:
+        color_space = "DeviceGray"
+        color_bytes = pixels
+        alpha_bytes = None
+
+    color_zlib = zlib.compress(color_bytes, 6)
+    alpha_zlib = zlib.compress(alpha_bytes, 6) if alpha_bytes is not None else None
+    result = (width, height, color_space, color_zlib, alpha_zlib)
+    with _PNG_CACHE_LOCK:
+        _PNG_CACHE[key] = result
+    return result
+
+
+def preload_watermark(watermark_path):
+    """Warm the PNG decode cache for the configured watermark."""
+    if watermark_path:
+        path = Path(watermark_path)
+        if path.suffix.lower() == ".png" and path.is_file():
+            decode_png(path)
+
+
+def build_watermark_pdf(png_path, page_w, page_h):
+    """Return a single-page PDF holding png_path scaled to page_w by page_h."""
+    img_w, img_h, color_space, color_zlib, alpha_zlib = decode_png(png_path)
+    content = f"q {page_w:.4f} 0 0 {page_h:.4f} 0 0 cm /Im0 Do Q\n".encode()
+    smask_entry = " /SMask 6 0 R" if alpha_zlib is not None else ""
+    img_dict = (
+        f"<< /Type /XObject /Subtype /Image /Width {img_w} /Height {img_h} "
+        f"/ColorSpace /{color_space} /BitsPerComponent 8 /Filter /FlateDecode"
+        f"{smask_entry} /Length {len(color_zlib)} >>"
+    )
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        (
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_w:.4f} {page_h:.4f}] "
+            f"/Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>"
+        ).encode(),
+        (f"<< /Length {len(content)} >>\nstream\n".encode() + content + b"endstream"),
+        (img_dict.encode() + b"\nstream\n" + color_zlib + b"\nendstream"),
+    ]
+    if alpha_zlib is not None:
+        smask_dict = (
+            f"<< /Type /XObject /Subtype /Image /Width {img_w} /Height {img_h} "
+            f"/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode "
+            f"/Length {len(alpha_zlib)} >>"
+        )
+        objects.append(
+            smask_dict.encode() + b"\nstream\n" + alpha_zlib + b"\nendstream"
+        )
+
+    buf = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets = []
+    for num, body in enumerate(objects, start=1):
+        offsets.append(len(buf))
+        buf.extend(f"{num} 0 obj\n".encode())
+        buf.extend(body)
+        buf.extend(b"\nendobj\n")
+
+    xref_pos = len(buf)
+    buf.extend(f"xref\n0 {len(objects) + 1}\n".encode())
+    buf.extend(b"0000000000 65535 f \n")
+    for offset in offsets:
+        buf.extend(f"{offset:010d} 00000 n \n".encode())
+    buf.extend(
+        (
+            f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
+            f"startxref\n{xref_pos}\n%%EOF\n"
+        ).encode()
+    )
+    return bytes(buf)
+
+
+def page_sizes_from_json(dump):
+    """Return a list of (width, height) in PDF points from a qpdf JSON dump."""
+    objects = dump["qpdf"][1]
+
+    def inherited(ref, key):
+        cur = ref
+        while cur:
+            obj = objects.get(f"obj:{cur}", {}).get("value", {})
+            if key in obj:
+                return obj[key]
+            cur = obj.get("/Parent")
+        return None
+
+    sizes = []
+    for page in dump["pages"]:
+        box = inherited(page["object"], "/MediaBox") or [0, 0, 595.28, 841.89]
+        rot = inherited(page["object"], "/Rotate") or 0
+        w = abs(float(box[2]) - float(box[0]))
+        h = abs(float(box[3]) - float(box[1]))
+        if int(rot) % 180 == 90:
+            w, h = h, w
+        sizes.append((round(w, 1), round(h, 1)))
+    return sizes
+
+
+def apply_watermark(pdf_path, watermark_path):
+    """Overlay watermark_path onto every page of pdf_path using qpdf."""
+    wm = Path(watermark_path)
+    if not wm.is_file():
+        raise FileNotFoundError(f"watermark not found: {wm}")
+
+    suffix = wm.suffix.lower()
+    if suffix == ".pdf":
+        with tempfile.TemporaryDirectory() as tmp:
+            stamped = Path(tmp) / "stamped.pdf"
+            run_qpdf(
+                str(pdf_path), "--overlay", str(wm), "--repeat=1", "--", str(stamped)
+            )
+            shutil.move(str(stamped), str(pdf_path))
+        return
+
+    if suffix != ".png":
+        raise ValueError(f"unsupported watermark format: {wm.suffix}")
+
+    dump = json.loads(
+        run_qpdf("--json=2", "--json-key=pages", "--json-key=qpdf", str(pdf_path))
+    )
+    grouped = {}
+    for page_num, size in enumerate(page_sizes_from_json(dump), start=1):
+        grouped.setdefault(size, []).append(page_num)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        for idx, ((w, h), nums) in enumerate(grouped.items()):
+            wm_pdf = Path(tmp) / f"wm-{idx}.pdf"
+            wm_pdf.write_bytes(build_watermark_pdf(wm, w, h))
+            stamped = Path(tmp) / f"stamped-{idx}.pdf"
+            to_spec = ",".join(f"{a}-{b}" for a, b in group_pages(nums))
+            run_qpdf(
+                str(pdf_path),
+                "--overlay",
+                str(wm_pdf),
+                f"--to={to_spec}",
+                "--repeat=1",
+                "--",
+                str(stamped),
+            )
+            shutil.move(str(stamped), str(pdf_path))
+
+
+def emit_public_pdf(pdf_path, ranges, source_pages, watermark=None):
     """Write one PDF that holds all public sections in document order.
 
-    With qpdf, the output also gets the public Info dictionary from write_metadata.
+    With qpdf, the output also gets the watermark and public Info dictionary.
     """
     spans = [span for key_spans in ranges.values() for span in key_spans]
     spec = ",".join(f"{a}-{b}" for a, b in spans)
@@ -418,6 +689,9 @@ def emit_public_pdf(pdf_path, ranges, source_pages):
         run_qpdf(str(pdf_path), "--pages", str(pdf_path), spec, "--", str(out))
         if not out.exists():
             raise RuntimeError("qpdf failed: no output file")
+        wm = resolve_watermark(watermark)
+        if wm:
+            apply_watermark(out, wm)
         write_metadata(out, spec, source_pages)
         return out, spec
 
@@ -445,7 +719,7 @@ def emit_public_pdf(pdf_path, ranges, source_pages):
     return out, spec
 
 
-def report(pdf_path, emit=False):
+def report(pdf_path, emit=False, watermark=None):
     pages = read_pages(pdf_path)
     print(f"\n{pdf_path.name} — {len(pages)} pages")
 
@@ -475,7 +749,7 @@ def report(pdf_path, emit=False):
             missed.append(label)
 
     if emit and any(ranges.values()):
-        out, spec = emit_public_pdf(pdf_path, ranges, len(pages))
+        out, spec = emit_public_pdf(pdf_path, ranges, len(pages), watermark=watermark)
         print(f"  → {out.name}  ({spec})")
 
     return not missed
@@ -854,6 +1128,152 @@ def selftest():
         "u:Public non-fulltext version from Universitas Contoh: "
     ), named
 
+    def make_test_png(width, height, color_type, rows_with_filters):
+        def png_chunk(ctype, body):
+            crc = zlib.crc32(ctype + body) & 0xFFFFFFFF
+            return struct.pack(">I", len(body)) + ctype + body + struct.pack(">I", crc)
+
+        ihdr = struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, 0)
+        raw = b"".join(bytes([ftype]) + bytes(row) for ftype, row in rows_with_filters)
+        return (
+            b"\x89PNG\r\n\x1a\n"
+            + png_chunk(b"IHDR", ihdr)
+            + png_chunk(b"IDAT", zlib.compress(raw))
+            + png_chunk(b"IEND", b"")
+        )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+
+        rgba_png = tmp_dir / "rgba.png"
+        rgba_png.write_bytes(
+            make_test_png(
+                2,
+                2,
+                6,
+                [
+                    (0, [10, 20, 30, 255, 40, 50, 60, 128]),
+                    (1, [70, 80, 90, 0, 10, 10, 10, 64]),
+                ],
+            )
+        )
+        w, h, cs, c_z, a_z = decode_png(rgba_png)
+        assert (w, h, cs) == (2, 2, "DeviceRGB"), (w, h, cs)
+        assert zlib.decompress(c_z) == bytes(
+            [10, 20, 30, 40, 50, 60, 70, 80, 90, 80, 90, 100]
+        )
+        assert zlib.decompress(a_z) == bytes([255, 128, 0, 64])
+
+        paeth_png = tmp_dir / "paeth.png"
+        paeth_png.write_bytes(
+            make_test_png(
+                2,
+                2,
+                6,
+                [
+                    (2, [10, 20, 30, 40, 50, 60, 70, 80]),
+                    (4, [5, 5, 5, 5, 5, 5, 5, 5]),
+                ],
+            )
+        )
+        _, _, _, p_c, p_a = decode_png(paeth_png)
+        assert zlib.decompress(p_c) == bytes(
+            [10, 20, 30, 50, 60, 70, 15, 25, 35, 55, 65, 75]
+        )
+        assert zlib.decompress(p_a) == bytes([40, 80, 45, 85])
+
+        avg_png = tmp_dir / "avg.png"
+        avg_png.write_bytes(
+            make_test_png(
+                2,
+                2,
+                4,
+                [
+                    (0, [100, 200, 120, 220]),
+                    (3, [10, 20, 15, 25]),
+                ],
+            )
+        )
+        _, _, g_cs, g_c, g_a = decode_png(avg_png)
+        assert g_cs == "DeviceGray"
+        assert zlib.decompress(g_c) == bytes([100, 120, 60, 105])
+        assert zlib.decompress(g_a) == bytes([200, 220, 120, 195])
+
+        wm_pdf = build_watermark_pdf(rgba_png, 612.0, 792.0)
+        assert wm_pdf.startswith(b"%PDF-1.4")
+        assert b"/MediaBox [0 0 612.0000 792.0000]" in wm_pdf
+        assert b"/SMask 6 0 R" in wm_pdf
+        assert b"xref\n" in wm_pdf and wm_pdf.endswith(b"%%EOF\n")
+
+        rgb_png = tmp_dir / "rgb.png"
+        rgb_png.write_bytes(make_test_png(2, 1, 2, [(0, [1, 2, 3, 4, 5, 6])]))
+        wm_rgb_pdf = build_watermark_pdf(rgb_png, 595.32, 841.92)
+        assert b"/SMask" not in wm_rgb_pdf
+
+    sample_json = {
+        "pages": [
+            {"object": "3 0 R"},
+            {"object": "4 0 R"},
+            {"object": "5 0 R"},
+        ],
+        "qpdf": [
+            {},
+            {
+                "obj:2 0 R": {"value": {"/MediaBox": [0, 0, 595.32, 841.92]}},
+                "obj:3 0 R": {"value": {"/Parent": "2 0 R"}},
+                "obj:4 0 R": {
+                    "value": {"/Parent": "2 0 R", "/MediaBox": [0, 0, 612, 792]}
+                },
+                "obj:5 0 R": {"value": {"/Parent": "2 0 R", "/Rotate": 90}},
+            },
+        ],
+    }
+    assert page_sizes_from_json(sample_json) == [
+        (595.3, 841.9),
+        (612.0, 792.0),
+        (841.9, 595.3),
+    ]
+
+    saved_wm = os.environ.get(WATERMARK_ENV)
+    saved_wm_path = os.environ.get(WATERMARK_PATH_ENV)
+    try:
+        os.environ.pop(WATERMARK_ENV, None)
+        os.environ.pop(WATERMARK_PATH_ENV, None)
+        assert resolve_watermark() is None
+        assert resolve_watermark("custom.png") == Path("custom.png")
+        os.environ[WATERMARK_PATH_ENV] = "/tmp/wm.png"
+        assert resolve_watermark() is None
+        os.environ[WATERMARK_ENV] = "false"
+        assert resolve_watermark("custom.png") == Path("custom.png")
+        assert resolve_watermark() is None
+        os.environ[WATERMARK_ENV] = "off"
+        assert resolve_watermark() is None
+        os.environ[WATERMARK_ENV] = "0"
+        assert resolve_watermark() is None
+        os.environ[WATERMARK_ENV] = ""
+        assert resolve_watermark() is None
+        os.environ[WATERMARK_ENV] = "true"
+        os.environ[WATERMARK_PATH_ENV] = ' "/tmp/wm.pdf" '
+        assert resolve_watermark() == Path("/tmp/wm.pdf")
+        os.environ[WATERMARK_PATH_ENV] = ""
+        expected_default = DEFAULT_WATERMARK if DEFAULT_WATERMARK.is_file() else None
+        assert resolve_watermark() == expected_default
+        os.environ[WATERMARK_ENV] = "maybe"
+        try:
+            resolve_watermark()
+            assert False, "invalid boolean should raise ValueError"
+        except ValueError:
+            pass
+    finally:
+        if saved_wm is None:
+            os.environ.pop(WATERMARK_ENV, None)
+        else:
+            os.environ[WATERMARK_ENV] = saved_wm
+        if saved_wm_path is None:
+            os.environ.pop(WATERMARK_PATH_ENV, None)
+        else:
+            os.environ[WATERMARK_PATH_ENV] = saved_wm_path
+
     print("selftest ok")
 
 
@@ -862,8 +1282,24 @@ def main(argv):
         selftest()
         return 0
 
-    emit = "--emit" in argv
-    paths = [Path(a) for a in argv if not a.startswith("--")]
+    emit = False
+    watermark = None
+    paths = []
+    it = iter(argv)
+    for arg in it:
+        if arg == "--emit":
+            emit = True
+        elif arg == "--watermark":
+            try:
+                watermark = next(it)
+            except StopIteration:
+                print("--watermark requires a path.")
+                return 2
+        elif arg.startswith("--watermark="):
+            watermark = arg.split("=", 1)[1]
+        elif not arg.startswith("--"):
+            paths.append(Path(arg))
+
     if not paths:
         print(__doc__)
         return 2
@@ -874,7 +1310,7 @@ def main(argv):
     if emit and not (shutil.which("qpdf") or shutil.which("pdfunite")):
         print("--emit requires qpdf, or pdfunite from poppler-utils.")
         return 1
-    clean = sum(report(p, emit) for p in paths)
+    clean = sum(report(p, emit, watermark=watermark) for p in paths)
     print(f"\n{clean}/{len(paths)} files fully detected")
     return 0
 

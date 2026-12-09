@@ -28,7 +28,15 @@ from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).parent))
 from splitter import find_headings  # noqa: E402
-from splitter import LABELS, emit_public_pdf, propose_ranges, read_pages, scanned_pages
+from splitter import (
+    LABELS,
+    emit_public_pdf,
+    preload_watermark,
+    propose_ranges,
+    read_pages,
+    resolve_watermark,
+    scanned_pages,
+)
 
 MAX_UPLOAD = 150 * 1024 * 1024
 KEEP_RESULTS = 40
@@ -598,6 +606,9 @@ def main(argv):
 
     with tempfile.TemporaryDirectory(prefix="thesis-splitter-") as tmp:
         Handler.workdir = Path(tmp)
+        wm = resolve_watermark()
+        if wm and wm.suffix.lower() == ".png" and wm.is_file():
+            threading.Thread(target=preload_watermark, args=(wm,), daemon=True).start()
         server = ThreadingHTTPServer((args.host, args.port), Handler)
         print(f"http://{args.host}:{args.port}  (Ctrl-C to stop)")
         try:
