@@ -26,7 +26,7 @@ LABEL org.opencontainers.image.source="https://github.com/prisma-ddti/nonfulltex
       org.opencontainers.image.licenses="Apache-2.0"
 
 COPY --from=build /out/ /
-COPY splitter.py server.py /app/
+COPY splitter.py metadata.py server.py /app/
 COPY assets /app/assets/
 
 WORKDIR /app
