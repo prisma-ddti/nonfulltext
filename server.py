@@ -66,8 +66,7 @@ UI_META_NOTES = {
     "author_not_found": "Nama penulis tidak ditemukan. Isi nama penulis secara manual.",
     "author_mononym": "Nama penulis hanya satu kata. Periksa urutan namanya.",
     "author_review_particle": (
-        "Nama penulis memuat kata sambung, misalnya bin, van, atau de. "
-        "Periksa nama belakang dan nama depan."
+        "Nama penulis memuat bin atau binti. Periksa nama belakang dan nama depan."
     ),
     "author_review_initial": (
         "Nama penulis memuat inisial. Periksa nama belakang dan nama depan."
@@ -76,8 +75,8 @@ UI_META_NOTES = {
         "Abstrak Bahasa Indonesia tidak ditemukan. Isi abstrak secara manual."
     ),
     "abstract_heading_fallback": (
-        "Abstrak diambil tanpa judul bagian yang jelas. "
-        "Periksa awal dan akhir abstrak."
+        "Abstrak diambil dari bagian berjudul ABSTRACT. "
+        "Periksa bahasa, awal, dan akhir abstrak."
     ),
 }
 UI_META_NOTE_DEFAULT = "Periksa kembali draf ini."

@@ -1,4 +1,8 @@
-"""Front-matter geometry parser: pdftotext bbox-layout XML to visual rows."""
+"""Draft DSpace metadata from thesis front matter.
+
+Front-matter layout parser over pdftotext bbox XML, title, author, and Indonesian
+abstract extractors, the extract_metadata facade, and --selftest.
+"""
 
 import re
 import subprocess
@@ -332,7 +336,7 @@ NAME_LABEL = re.compile(
     re.IGNORECASE,
 )
 FIELD_LABEL = re.compile(
-    r"\s+(?:Dosen\s+Pembimbing|Pembimbing|NIM|NPM|NRP|No\.?\s*Pokok|Program\s+Studi"
+    r"[\s(]+(?:Dosen\s+Pembimbing|Pembimbing|NIM|NPM|NRP|No\.?\s*Pokok|Program\s+Studi"
     r"|Prodi|Jurusan|Fakultas|Mulai|Tanggal)\b.*$",
     re.IGNORECASE,
 )
@@ -1111,14 +1115,14 @@ def selftest() -> None:
                     row(400, "SKRIPSI"),
                     row(480, "DISUSUN OLEH:"),
                     row(520, "RINA AYU KARTIKA SARI"),
-                    row(545, "22101051099"),
+                    row(545, "12345678901"),
                     row(700, "UNIVERSITAS ISLAM MALANG"),
                 ],
                 [
                     row(100, "RINGKASAN"),
                     row(
                         130,
-                        "Rina Ayu Kartika Sari, 22.101.051.099, Program Studi Teknik Sipil.",
+                        "Rina Ayu Kartika Sari, 12.345.678.901, Program Studi Teknik Sipil.",
                     ),
                 ],
             ]
@@ -1134,7 +1138,7 @@ def selftest() -> None:
                     row(400, "SKRIPSI"),
                     row(480, "DISUSUN OLEH:"),
                     row(520, "AHMAD NURI SAPUTRA"),
-                    row(545, "22101051099"),
+                    row(545, "12345678901"),
                     row(700, "UNIVERSITAS ISLAM MALANG"),
                 ],
                 [
@@ -1154,7 +1158,7 @@ def selftest() -> None:
                     row(330, "Diajukan sebagai syarat tugas akhir"),
                     row(400, "SKRIPSI"),
                     row(500, "Budi Santoso"),
-                    row(525, "NIM. 22101051099"),
+                    row(525, "NIM. 12345678901"),
                     row(700, "UNIVERSITAS ISLAM MALANG"),
                 ]
             ]
@@ -1185,7 +1189,7 @@ def selftest() -> None:
                 [
                     row(100, "LEMBAR PERSETUJUAN"),
                     row(150, "Siti Aminah"),
-                    row(175, "NIM : 22101051099"),
+                    row(175, "NIM : 12345678901"),
                     row(250, "Telah diperika oleh:"),
                     row(300, "Pembimbing I"),
                     row(325, "Nama : Dr. Ani Wulandari, M.T."),
@@ -1200,7 +1204,7 @@ def selftest() -> None:
     def test_clean_author_name():
         cases = {
             "Prof. Dr . Ir . Hj. Siti Aminah, S.Pd.I., M.Pd., (IPM)": "Siti Aminah",
-            "M. Rizki Pratama, S.Tr.Kom., 221 0105 1 099 Program Studi Teknik Sipil": "M. Rizki Pratama",
+            "M. Rizki Pratama, S.Tr.Kom., 123 4567 8 901 Program Studi Teknik Sipil": "M. Rizki Pratama",
             "apt. Dewi Lestari, S.Farm.": "Dewi Lestari",
             "BUDI SANTOSO SKOM": "BUDI SANTOSO",
             "CHEN MA": "CHEN MA",
@@ -1208,6 +1212,7 @@ def selftest() -> None:
             "Nama Mahasiswa: Budi Santoso": "Budi Santoso",
             "Budi Santoso, S.T.": "Budi Santoso",
             "Budi Santoso ST": "Budi Santoso",
+            "Budi Santoso (NIM 12345678901)": "Budi Santoso",
             "BUDI SANTOSO, ST": "BUDI SANTOSO",
             "Nama : Fajar Rizki Hamdani Dosen Pembimbing I : Dr. Ani": "Fajar Rizki Hamdani",
         }
@@ -1269,14 +1274,14 @@ def selftest() -> None:
                 119.2,
                 64.2,
                 518.7,
-                "Ahmad Nur\u2019i Saputra, 221 0105 1 099, Program Studi Teknik Sipil, Fakultas Teknik",
+                "Ahmad Nur\u2019i Saputra, 123 4567 8 901, Program Studi Teknik Sipil, Fakultas Teknik",
                 12.5,
             ),
             para(
                 119.2,
                 77.2,
                 518.6,
-                "Universitas Islam Malang, Evaluasi Kondisi Perkerasan Jalan Menggunakan Metode",
+                "Universitas Contoh, Evaluasi Kondisi Perkerasan Jalan Menggunakan Metode",
                 12.5,
             ),
             para(
