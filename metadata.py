@@ -11,7 +11,7 @@ from xml.sax.saxutils import escape
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from splitter import BIDI, TIMEOUT
+from splitter import BIDI, LIST_HEADING, TIMEOUT
 
 
 @dataclass(frozen=True)
@@ -213,9 +213,11 @@ COVER_CUE = re.compile(
     re.IGNORECASE,
 )
 NON_COVER_HEAD = re.compile(
-    r"(?:LEMBAR|HALAMAN)?\s*(?:PERSETUJUAN|PENGESAHAN|PERNYATAAN|KATA PENGANTAR|PRAKATA"
-    r"|ABSTRAK|ABSTRACT|RINGKASAN|INTISARI|SUMMARY|MOTTO|PERSEMBAHAN|DAFTAR\b|BIODATA"
-    r"|RIWAYAT HIDUP)",
+    r"(?:LEMBAR|HALAMAN)?\s*(?:PERSETUJUAN|PENGESAHAN|PERNYATAAN)", re.IGNORECASE
+)
+STANDALONE_HEAD = re.compile(
+    r"(?:KATA\s+PENGANTAR|PRAKATA|ABSTRAK|ABSTRACT|RINGKASAN|INTISARI|SUMMARY|MOTTO"
+    r"|PERSEMBAHAN|BIODATA(?:\s+\w+)?|(?:DAFTAR\s+)?RIWAYAT\s+HIDUP)\s*[:.]?",
     re.IGNORECASE,
 )
 APPROVAL_HEAD = re.compile(
@@ -244,7 +246,10 @@ def _head_matches(page: PageLayout, pattern, count: int) -> bool:
 
 def _cover_page(layout_pages: list[PageLayout]) -> PageLayout | None:
     for page in layout_pages[:3]:
-        if _head_matches(page, NON_COVER_HEAD, 3):
+        if _head_matches(page, NON_COVER_HEAD, 3) or any(
+            STANDALONE_HEAD.fullmatch(l.text.strip()) or LIST_HEADING.fullmatch(l.text.strip())
+            for l in page.lines[:3]
+        ):
             continue
         if sum(1 for l in page.lines if COVER_CUE.search(l.text)) < 3:
             continue
@@ -533,6 +538,22 @@ def selftest() -> None:
         )
         assert extract_title(pages) == ("", ["title_not_found"])
 
+    def test_title_starting_with_heading_word():
+        pages = cover_pages(
+            [
+                [
+                    row(100, "RINGKASAN KINERJA DOSEN BERBASIS"),
+                    row(123, "DAFTAR HARGA SISTEM INFORMASI"),
+                    row(400, "SKRIPSI"),
+                    row(500, "Oleh:"),
+                    row(700, "UNIVERSITAS ISLAM MALANG"),
+                ]
+            ]
+        )
+        title, warnings = extract_title(pages)
+        expected = "RINGKASAN KINERJA DOSEN BERBASIS DAFTAR HARGA SISTEM INFORMASI"
+        assert (title, warnings) == (expected, []), (title, warnings)
+
     def test_title_not_found():
         pages = cover_pages([[], [], []])
         assert extract_title(pages) == ("", ["title_not_found"])
@@ -547,6 +568,7 @@ def selftest() -> None:
     test_title_stale_cover_mismatch()
     test_title_stale_cover_match()
     test_title_not_found()
+    test_title_starting_with_heading_word()
     test_title_preface_is_not_cover()
     test_clean_text()
     test_noncharacters_do_not_break_parsing()
