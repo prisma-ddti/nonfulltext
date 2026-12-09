@@ -108,10 +108,11 @@ Compose reads `NONFULLTEXT_INSTITUTION`, `NONFULLTEXT_WATERMARK`, and `NONFULLTE
 ### Output Metadata
 
 The public file keeps the title and author of the full-text PDF, marks itself as the non-fulltext version, and names this tool as its producer.
-To add the institution name, set `NONFULLTEXT_INSTITUTION`, or put it in `.env` and load that file first:
+`server.py` loads `.env` automatically when present, without overriding variables already set in the environment.
+To set the institution name for `splitter.py` or override `.env` from a POSIX shell, export `NONFULLTEXT_INSTITUTION` first:
 
 ```bash
-set -a; . ./.env; set +a; python3 server.py
+set -a; . ./.env; set +a; python3 splitter.py --emit examples/thesis.pdf
 ```
 
 ### Watermark
