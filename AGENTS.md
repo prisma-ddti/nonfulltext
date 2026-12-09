@@ -16,7 +16,8 @@ A detection miss that shifts which chapter counts as "last" publishes the discus
 2. `find_headings`: per page, match heading patterns line by line and emit `(page, kind, numeral)`; pages that look like a table of contents or list emit `"list"` and contribute no chapters.
 3. `propose_ranges`: turn headings into lists of inclusive 1-based page ranges per `LABELS` key; an empty list means the staff member fills that row in by hand.
 4. `emit_public_pdf`: join the ranges with `qpdf --pages`; `pdfseparate`/`pdfunite` is a CLI-only fallback.
-5. `write_metadata`: set the PDF Info dictionary and drop XMP (qpdf only).
+5. `apply_watermark`: overlay `assets/watermark.png` (disabled by default; controlled by `NONFULLTEXT_WATERMARK` and `NONFULLTEXT_WATERMARK_PATH`) onto every public page scaled to its `MediaBox` (qpdf only).
+6. `write_metadata`: set the PDF Info dictionary and drop XMP (qpdf only).
 
 ## Input quirks
 

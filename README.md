@@ -90,7 +90,7 @@ docker compose up -d
 ```
 
 The server then listens on port 8787 of the host.
-Compose reads `NONFULLTEXT_INSTITUTION` from `.env`, if the file exists.
+Compose reads `NONFULLTEXT_INSTITUTION`, `NONFULLTEXT_WATERMARK`, and `NONFULLTEXT_WATERMARK_PATH` from `.env`, if the file exists (see `.env.example`).
 
 ### Output Metadata
 
@@ -100,6 +100,13 @@ To add the institution name, set `NONFULLTEXT_INSTITUTION`, or put it in `.env` 
 ```bash
 set -a; . ./.env; set +a; python3 server.py
 ```
+
+### Watermark
+
+Watermarking is disabled by default.
+When `qpdf` is installed, enable it with `NONFULLTEXT_WATERMARK=true` (overlaying `assets/watermark.png` or `NONFULLTEXT_WATERMARK_PATH` onto every page of the public PDF, scaled to each page's dimensions) or per run with `--watermark <path>` in `splitter.py`.
+`assets/watermark.png` is ignored by Git so each institution can place its own watermark there, and `docker-compose.yaml` mounts `./assets` into `/app/assets` read-only.
+To use a custom `.png` or `.pdf` watermark with `NONFULLTEXT_WATERMARK=true`, set `NONFULLTEXT_WATERMARK_PATH` in the environment.
 
 ## Limitations
 
