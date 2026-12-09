@@ -22,7 +22,7 @@ The package names are the same on Debian-based and RPM-based distributions.
 
 | Package         | Role                                                                                                                                   |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `python3`       | Runs `splitter.py` and `server.py`. The tool uses only the standard library.                                                           |
+| `python3`       | Runs `splitter.py`, `metadata.py`, and `server.py`. The tool uses only the standard library.                                           |
 | `poppler-utils` | Supplies `pdftotext`. It also supplies `pdfseparate` and `pdfunite`, which the CLI uses when `qpdf` is not installed.                  |
 | `qpdf`          | `server.py` needs it. `splitter.py --emit` also uses it when available, because it keeps shared PDF resources and makes smaller files. |
 
@@ -54,10 +54,17 @@ Write `<stem>_NONFULLTEXT.pdf` next to each input file:
 python3 splitter.py --emit examples/thesis.pdf
 ```
 
-Run the built-in self-test suite:
+Print a draft title, author, and Indonesian abstract for DSpace, plus review warnings, after the page ranges:
+
+```bash
+python3 splitter.py --metadata examples/thesis.pdf
+```
+
+Run the built-in self-test suites:
 
 ```bash
 python3 splitter.py --selftest
+python3 metadata.py --selftest
 ```
 
 ### Web UI
@@ -74,6 +81,12 @@ To give access on the library LAN, bind to all interfaces on a custom port:
 ```bash
 python3 server.py --host 0.0.0.0 --port 8787
 ```
+
+After each run, the result page shows a collapsed panel named `Draf metadata untuk DSpace`.
+It holds editable draft values for the title, the author (`Last, First`), and the Indonesian abstract, which `metadata.py` extracts from the PDF.
+Each field has a `Salin` button that copies the value, and it also works on a plain HTTP LAN address.
+Notes in the panel tell staff which values to check, because the draft is a starting point and not a final record.
+If extraction fails, the panel does not appear and the public PDF is still produced.
 
 The web server has no authentication.
 Use it only on a trusted library LAN or intranet.

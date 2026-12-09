@@ -19,6 +19,12 @@ A detection miss that shifts which chapter counts as "last" publishes the discus
 5. `apply_watermark`: overlay `assets/watermark.png` (disabled by default; controlled by `NONFULLTEXT_WATERMARK` and `NONFULLTEXT_WATERMARK_PATH`) onto every public page scaled to its `MediaBox` (qpdf only).
 6. `write_metadata`: set the PDF Info dictionary and drop XMP (qpdf only).
 
+`metadata.py` runs beside the pipeline, never inside it.
+`extract_metadata(pdf, ranges, headings, total)` returns a `MetadataResult` with a draft title, author (`Last, First`), Indonesian abstract, and review warning codes.
+It feeds only the `--metadata` CLI output and the web UI draft panel, and it must not change detection, the page ranges, or the `/Title` and `/Author` of the public file.
+A failure in it must never block the public PDF: `splitter.py` and `server.py` catch the exception and carry on without a draft.
+`server.py` maps every warning code to an Indonesian note in `UI_META_NOTES`, so add a note there when `metadata.py` gains a code.
+
 ## Input quirks
 
 The input is real student PDFs from many faculty templates, in Indonesian, English, and Arabic.
@@ -32,9 +38,11 @@ The source carries no comments. Before changing a pattern, read `git log -p -S '
 ## Verifying a change
 
 Run `python3 splitter.py --selftest`; it prints `selftest ok` or fails on an assert.
+Run `python3 metadata.py --selftest` too; it prints `metadata selftest ok`.
+Metadata fixtures use synthetic names and text, never content copied from `examples/` PDFs.
 Every detection change ships with a new fixture in `selftest()` that fails before the change and passes after.
 Fixtures copy text exactly as `pdftotext` returned it, transposed Arabic and bidi controls included, so a test goes red if a pattern is "corrected" back to proper spelling.
-Against real PDFs: `python3 splitter.py <pdf>...`, add `--emit` to write the public file.
+Against real PDFs: `python3 splitter.py <pdf>...`, add `--emit` to write the public file and `--metadata` to print the draft title, author, abstract, and review warnings.
 CI never builds the image: after a `Dockerfile` change, build it and run `--selftest` inside.
 
 ## Releasing
@@ -47,4 +55,5 @@ Only when the user asks: add `## [X.Y.Z] - <date>` to `CHANGELOG.md`, then push 
 - `LABELS` in `splitter.py` is the single source of truth for section keys and order; `server.py` maps those keys to Indonesian UI labels in `UI_LABELS`.
 - All code, identifiers, CLI error messages, and CLI reports are in English; web UI text in `server.py` is in Indonesian following ASD-STE100 clarity principles.
 - Calls to `pdftotext` and `qpdf` carry `timeout=TIMEOUT`, because the PDFs are untrusted.
+- Metadata values come from untrusted PDFs: `server.py` escapes them with `html.escape(value, quote=True)` and the copy buttons reference fields by id.
 - The web server has no authentication and binds to `127.0.0.1` by default; it is meant for the library LAN only.
