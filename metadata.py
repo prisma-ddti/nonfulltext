@@ -202,7 +202,7 @@ SUBMISSION = re.compile(
     r"^(?:DIAJUKAN|DISUSUN\s+SEBAGAI|SUBMITTED|A\s+THESIS)\b", re.IGNORECASE
 )
 AUTHOR_ANCHOR = re.compile(
-    r"^(?:DISUSUN\s+OLEH|DIAJUKAN\s+OLEH|OLEH|PENULIS|BY|\u0625\u0639\u062f\u0627\u062f)\b",
+    r"^(?:DISUSUN\s+OLEH|DIAJUKAN\s+OLEH|OLEH|PENULIS|BY|\u0625\u0639\u062f\u0627\u062f)(?=\s*[:.]|\s*$)",
     re.IGNORECASE,
 )
 INSTITUTION_LINE = re.compile(
@@ -1073,6 +1073,26 @@ def selftest() -> None:
         expected = "RINGKASAN KINERJA DOSEN BERBASIS DAFTAR HARGA SISTEM INFORMASI"
         assert (title, warnings) == (expected, []), (title, warnings)
 
+    def test_wrapped_title_line_starting_with_oleh():
+        pages = cover_pages(
+            [
+                [
+                    row(60, "SKRIPSI"),
+                    row(100, "ANALISIS KERUSAKAN JALAN YANG DISEBABKAN"),
+                    row(123, "OLEH BEBAN KENDARAAN BERLEBIH"),
+                    row(400, "Oleh:"),
+                    row(440, "Budi Santoso"),
+                    row(465, "NIM. 12345678901"),
+                    row(700, "UNIVERSITAS ISLAM MALANG"),
+                ]
+            ]
+        )
+        expected_title = (
+            "ANALISIS KERUSAKAN JALAN YANG DISEBABKAN OLEH BEBAN KENDARAAN BERLEBIH"
+        )
+        assert extract_title(pages) == (expected_title, []), extract_title(pages)
+        assert extract_author(pages) == ("Santoso, Budi", []), extract_author(pages)
+
     def test_title_not_found():
         pages = cover_pages([[], [], []])
         assert extract_title(pages) == ("", ["title_not_found"])
@@ -1501,6 +1521,7 @@ def selftest() -> None:
     test_title_after_leading_doc_type()
     test_title_stale_cover_mismatch()
     test_title_stale_cover_match()
+    test_wrapped_title_line_starting_with_oleh()
     test_title_not_found()
     test_title_starting_with_heading_word()
     test_title_preface_is_not_cover()
