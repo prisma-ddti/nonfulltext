@@ -323,7 +323,8 @@ def extract_title(layout_pages: list[PageLayout]) -> tuple[str, list[str]]:
 
 
 NAME_LABEL = re.compile(
-    r"^\s*(?:Nama|Penulis|Oleh|Disusun\s+Oleh|By)\s*:\s*", re.IGNORECASE
+    r"^\s*(?:Nama(?:\s+(?:Lengkap|Mahasiswa))?|Penulis|Oleh|Disusun\s+Oleh|By)\s*:\s*",
+    re.IGNORECASE,
 )
 FIELD_LABEL = re.compile(
     r"\s+(?:Dosen\s+Pembimbing|Pembimbing|NIM|NPM|NRP|No\.?\s*Pokok|Program\s+Studi"
@@ -376,7 +377,7 @@ PREAMBLE = re.compile(r"([^,\d]+?)\s*,\s*\d[\d .-]{6,}\d")
 
 def _smart_title(name: str) -> str:
     def word(token: str) -> str:
-        if re.fullmatch(r"(?:[A-Z]\.?)+", token) and ("." in token or len(token) == 1):
+        if re.fullmatch(r"(?:[A-Z]\.)+|[A-Z]", token):
             return token
         return re.sub(r"[A-Za-z]+", lambda m: m.group().capitalize(), token)
 
@@ -916,6 +917,8 @@ def selftest() -> None:
             "apt. Dewi Lestari, S.Farm.": "Dewi Lestari",
             "BUDI SANTOSO SKOM": "BUDI SANTOSO",
             "CHEN MA": "CHEN MA",
+            "Nama Lengkap : Budi Santoso": "Budi Santoso",
+            "Nama Mahasiswa: Budi Santoso": "Budi Santoso",
             "Budi Santoso, S.T.": "Budi Santoso",
             "Budi Santoso ST": "Budi Santoso",
             "BUDI SANTOSO, ST": "BUDI SANTOSO",
@@ -931,6 +934,8 @@ def selftest() -> None:
             "BUDI SANTOSO": ("Santoso, Budi", []),
             "CHEN MA": ("Ma, Chen", []),
             "M. RIZKI PRATAMA": ("Pratama, M. Rizki", []),
+            "MOH. SAIFUL ANAM": ("Anam, Moh. Saiful", []),
+            "R.A. KARTINI PUTRI": ("Putri, R.A. Kartini", []),
             "Supriyadi": ("Supriyadi", ["author_mononym"]),
             "Ahmad Al-Mansur": ("Al-Mansur, Ahmad", []),
             "Muhammad As Shiddiq": ("As Shiddiq, Muhammad", []),
