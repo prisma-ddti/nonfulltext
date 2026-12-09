@@ -1,7 +1,8 @@
 # Thesis Non-Fulltext Splitter
 
-Thesis Non-Fulltext Splitter extracts the five public sections (`Cover`, `Abstract`, `First Chapter`, `Last Chapter`, and `Bibliography`) from full-text thesis PDFs and writes `<stem>_NONFULLTEXT.pdf` for DSpace repositories.
-The tool excludes all other pages: front matter (such as approval sheets and prefaces), all middle chapters including the discussion chapter, and appendices.
+Thesis Non-Fulltext Splitter extracts the four public sections (`Front Matter`, `First Chapter`, `Last Chapter`, and `Bibliography`) from full-text thesis PDFs and writes `<stem>_NONFULLTEXT.pdf` for DSpace repositories.
+`Front Matter` covers from the cover up to before the first chapter while excluding tables of contents and lists of tables, figures, appendices, or abbreviations.
+The tool excludes all other pages: tables of contents, lists of tables, figures, or appendices, all middle chapters including the discussion chapter, and appendices.
 
 ## How Detection Works
 

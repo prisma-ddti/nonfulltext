@@ -2,8 +2,8 @@
 
 A university library uploads every undergraduate thesis, master's thesis, and dissertation to its DSpace repository in two versions: the full text, kept private, and a public file.
 This project builds the public file, named `<stem>_NONFULLTEXT.pdf`.
-The public file holds five sections, in document order: cover, abstract, first chapter, last chapter, and bibliography.
-Everything else stays out: front matter such as approval sheets and prefaces, every middle chapter, and the appendices.
+The public file holds four sections, in document order: front matter, first chapter, last chapter, and bibliography.
+Everything else stays out: tables of contents, lists of tables, figures, appendices, or abbreviations, every middle chapter, and the appendices.
 
 The invariant that matters most: the discussion chapter never reaches the public file.
 Faculties place it differently, in Chapter IV in one template and Chapter V in another, so the code never reads chapter titles.
@@ -13,8 +13,8 @@ A detection miss that shifts which chapter counts as "last" publishes the discus
 ## Pipeline
 
 1. `read_pages`: `pdftotext -layout`, split on form feed, one string per page.
-2. `find_headings`: per page, match heading patterns line by line and emit `(page, kind, numeral)`; pages that look like a table of contents contribute no chapters.
-3. `propose_ranges`: turn headings into inclusive 1-based page ranges per `LABELS` key; `None` means the staff member fills that row in by hand.
+2. `find_headings`: per page, match heading patterns line by line and emit `(page, kind, numeral)`; pages that look like a table of contents or list emit `"list"` and contribute no chapters.
+3. `propose_ranges`: turn headings into lists of inclusive 1-based page ranges per `LABELS` key; an empty list means the staff member fills that row in by hand.
 4. `emit_public_pdf`: join the ranges with `qpdf --pages`; `pdfseparate`/`pdfunite` is a CLI-only fallback.
 5. `write_metadata`: set the PDF Info dictionary and drop XMP (qpdf only).
 
@@ -43,7 +43,7 @@ Only when the user asks: add `## [X.Y.Z] - <date>` to `CHANGELOG.md`, then push 
 ## Conventions
 
 - Python stdlib only; external tools are `pdftotext` (poppler-utils) and `qpdf`.
-- `LABELS` and `SCANNED_WARNING` in `splitter.py` are the single source of truth for section names and the scan warning.
-- All code, identifiers, error messages, CLI reports, and web UI text are in English.
+- `LABELS` in `splitter.py` is the single source of truth for section keys and order; `server.py` maps those keys to Indonesian UI labels in `UI_LABELS`.
+- All code, identifiers, CLI error messages, and CLI reports are in English; web UI text in `server.py` is in Indonesian following ASD-STE100 clarity principles.
 - Calls to `pdftotext` and `qpdf` carry `timeout=TIMEOUT`, because the PDFs are untrusted.
 - The web server has no authentication and binds to `127.0.0.1` by default; it is meant for the library LAN only.
