@@ -5,6 +5,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-09
+
+### Added
+
+- `metadata.py` module and `--metadata` CLI flag to extract draft DSpace metadata (title, author in `Last, First` format, verbatim Indonesian abstract, and review warning codes) without affecting PDF splitting.
+- Editable DSpace draft metadata copy panel on the web UI result page, including review warnings, an accuracy notice, and a LAN clipboard fallback.
+- Opt-in PDF watermarking via `NONFULLTEXT_WATERMARK` and `NONFULLTEXT_WATERMARK_PATH` using `qpdf`, with `.env.example` and a read-only `assets/` mount in `docker-compose.yaml`.
+- Automatic loading of a local `.env` file on web server startup in `server.py`.
+
+### Changed
+
+- Public PDFs now keep all front matter pages before the first chapter while excluding list pages (such as tables of contents and lists of tables, figures, appendices, or abbreviations).
+- Redesigned the Indonesian web UI in `server.py`.
+- Updated the container image and CI/release workflows to include and selftest `metadata.py` and `assets/`.
+
 ## [0.2.1] - 2026-12-06
 
 ### Changed
@@ -45,7 +60,8 @@ First public release.
 - `qpdf` page joining, with a `pdfseparate` and `pdfunite` fallback for the CLI.
 - `--selftest` option that runs the built-in fixture suite.
 
-[Unreleased]: https://github.com/prisma-ddti/nonfulltext/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/prisma-ddti/nonfulltext/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/prisma-ddti/nonfulltext/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/prisma-ddti/nonfulltext/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/prisma-ddti/nonfulltext/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/prisma-ddti/nonfulltext/releases/tag/v0.1.0
