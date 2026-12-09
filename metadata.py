@@ -213,7 +213,10 @@ COVER_CUE = re.compile(
     re.IGNORECASE,
 )
 NON_COVER_HEAD = re.compile(
-    r"(?:LEMBAR|HALAMAN)?\s*(?:PERSETUJUAN|PENGESAHAN|PERNYATAAN)", re.IGNORECASE
+    r"(?:LEMBAR|HALAMAN)?\s*(?:PERSETUJUAN|PENGESAHAN|PERNYATAAN|KATA PENGANTAR|PRAKATA"
+    r"|ABSTRAK|ABSTRACT|RINGKASAN|INTISARI|SUMMARY|MOTTO|PERSEMBAHAN|DAFTAR\b|BIODATA"
+    r"|RIWAYAT HIDUP)",
+    re.IGNORECASE,
 )
 APPROVAL_HEAD = re.compile(
     r"(?:LEMBAR|HALAMAN)?\s*(?:PERSETUJUAN|PENGESAHAN)", re.IGNORECASE
@@ -243,7 +246,14 @@ def _cover_page(layout_pages: list[PageLayout]) -> PageLayout | None:
     for page in layout_pages[:3]:
         if _head_matches(page, NON_COVER_HEAD, 3):
             continue
-        if sum(1 for l in page.lines if COVER_CUE.search(l.text)) >= 3:
+        if sum(1 for l in page.lines if COVER_CUE.search(l.text)) < 3:
+            continue
+        if any(
+            DOC_TYPE.fullmatch(l.text.strip())
+            or SUBMISSION.match(l.text.strip())
+            or AUTHOR_ANCHOR.match(l.text.strip())
+            for l in page.lines
+        ):
             return page
     return None
 
@@ -508,6 +518,21 @@ def selftest() -> None:
         warnings = extract_title(pages)[1]
         assert warnings == ["cover_scanned_fallback"], warnings
 
+    def test_title_preface_is_not_cover():
+        pages = cover_pages(
+            [
+                [],
+                [row(100, "LEMBAR PERSETUJUAN"), row(150, "Skripsi ini disetujui")],
+                [
+                    row(100, "KATA PENGANTAR"),
+                    row(150, "Puji syukur atas selesainya skripsi ini."),
+                    row(173, "Terima kasih kepada Rektor Universitas Contoh."),
+                    row(196, "Penulis menyadari skripsi ini belum sempurna."),
+                ],
+            ]
+        )
+        assert extract_title(pages) == ("", ["title_not_found"])
+
     def test_title_not_found():
         pages = cover_pages([[], [], []])
         assert extract_title(pages) == ("", ["title_not_found"])
@@ -522,6 +547,7 @@ def selftest() -> None:
     test_title_stale_cover_mismatch()
     test_title_stale_cover_match()
     test_title_not_found()
+    test_title_preface_is_not_cover()
     test_clean_text()
     test_noncharacters_do_not_break_parsing()
     test_parse_bbox_layout()
