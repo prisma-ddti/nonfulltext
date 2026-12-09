@@ -7,6 +7,8 @@ services:
     env_file:
       - path: .env
         required: false
+    volumes:
+      - ./assets:/app/assets:ro
     read_only: true
     tmpfs:
       - /tmp
