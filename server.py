@@ -27,136 +27,204 @@ from pathlib import Path
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).parent))
-from splitter import SCANNED_WARNING  # noqa: E402
-from splitter import (
-    LABELS,
-    emit_public_pdf,
-    find_headings,
-    propose_ranges,
-    read_pages,
-    scanned_pages,
-)
+from splitter import find_headings  # noqa: E402
+from splitter import LABELS, emit_public_pdf, propose_ranges, read_pages, scanned_pages
 
 MAX_UPLOAD = 150 * 1024 * 1024
 KEEP_RESULTS = 40
 
-SECTIONS = ", ".join(LABELS.values())
+UI_LABELS = {
+    "front_matter": "Halaman Awal",
+    "first_chapter": "Bab Pertama",
+    "last_chapter": "Bab Terakhir",
+    "bibliography": "Daftar Pustaka",
+}
+
+UI_SCANNED_WARNING = (
+    "Ada {n} halaman yang mungkin hasil scan (gambar). "
+    "Bagian di halaman tersebut tidak terdeteksi."
+)
+
+
+def join_indonesian(items):
+    items = list(items)
+    if len(items) <= 1:
+        return "".join(items)
+    if len(items) == 2:
+        return f"{items[0]} dan {items[1]}"
+    return ", ".join(items[:-1]) + f", dan {items[-1]}"
+
+
+SECTIONS = join_indonesian(UI_LABELS[key] for key in LABELS)
 
 PAGE = """<!doctype html>
-<html lang="en">
+<html lang="id">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Thesis Non-Fulltext Splitter</title>
+<title>Pemisah PDF Tugas Akhir</title>
 <script>document.documentElement.className = "js";</script>
 <style>
   :root {{
     color-scheme: light dark;
-    --ink: #1b2333; --muted: #566074; --paper: #f3f5f7; --sheet: #fff;
-    --rule: #d5dbe3; --kept: #1f7a5c; --kept-ink: #fff; --kept-hover: #17604a;
-    --hatch: #c3cad5; --hatch-bg: #e9edf2; --foil: #8a6516; --foil-bg: #fbf3e0;
-    --error: #a3282c; --error-bg: #fbeaea;
-    --serif: Charter, "Bitstream Charter", "Sitka Text", Cambria, "Noto Serif", serif;
+    --color-primary-50: #e6f4ed;
+    --color-primary-100: #c2e3d0;
+    --color-primary-200: #9ad1b1;
+    --color-primary-300: #70be90;
+    --color-primary-400: #4eae76;
+    --color-primary-500: #2a9e5c;
+    --color-primary-600: #1f8f51;
+    --color-primary-700: #107c41;
+    --color-primary-800: #0a6535;
+    --color-primary-900: #054e28;
+    --color-primary-950: #032d17;
+    --color-primary: var(--color-primary-700);
+    --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+
+    --canvas: #f9fafb; --paper: #ffffff; --ink: #111827; --muted: #4b5563;
+    --line: #e5e7eb; --drop-line: #6b7280;
+    --keep: var(--color-primary); --keep-ink: #ffffff;
+    --keep-hover: var(--color-primary-800); --keep-soft: var(--color-primary-50);
+    --hatch: #9ca3af; --hatch-bg: #f3f4f6;
+    --warn: #854d0e; --warn-bg: #fef9c3;
+    --err: #b91c1c; --err-bg: #fef2f2;
   }}
   @media (prefers-color-scheme: dark) {{
-    :root {{
-      --ink: #e6eaf0; --muted: #a3acbb; --paper: #12161d; --sheet: #1a202a;
-      --rule: #2e3644; --kept: #4cc59a; --kept-ink: #0c1a14; --kept-hover: #6fd6b0;
-      --hatch: #4a5363; --hatch-bg: #232a35; --foil: #e0bd63; --foil-bg: #2a2416;
-      --error: #f08a8d; --error-bg: #2d1b1d;
+    :root:not(.light) {{
+      --canvas: #030712; --paper: #111827; --ink: #e5e7eb; --muted: #9ca3af;
+      --line: #1f2937; --drop-line: #6b7280;
+      --keep: var(--color-primary-400); --keep-ink: var(--color-primary-950);
+      --keep-hover: var(--color-primary-300); --keep-soft: var(--color-primary-950);
+      --hatch: #374151; --hatch-bg: #1f2937;
+      --warn: #fde047; --warn-bg: #2a2008;
+      --err: #fca5a5; --err-bg: #2d1215;
     }}
   }}
+  html.dark {{
+    color-scheme: dark;
+    --canvas: #030712; --paper: #111827; --ink: #e5e7eb; --muted: #9ca3af;
+    --line: #1f2937; --drop-line: #6b7280;
+    --keep: var(--color-primary-400); --keep-ink: var(--color-primary-950);
+    --keep-hover: var(--color-primary-300); --keep-soft: var(--color-primary-950);
+    --hatch: #374151; --hatch-bg: #1f2937;
+    --warn: #fde047; --warn-bg: #2a2008;
+    --err: #fca5a5; --err-bg: #2d1215;
+  }}
   * {{ box-sizing: border-box; }}
-  body {{ margin: 0; padding: 3rem 1.25rem 4rem; background: var(--paper);
-          color: var(--ink); font: 1rem/1.55 system-ui, sans-serif; }}
-  main {{ max-width: 44rem; margin: 0 auto; }}
-  h1, h2 {{ font-family: var(--serif); font-weight: 600; line-height: 1.2; }}
-  h1 {{ font-size: 1.75rem; margin: 0 0 .5rem; }}
-  h2 {{ font-size: 1.3rem; margin: 0 0 .35rem; overflow-wrap: anywhere; }}
-  .lede {{ max-width: 36rem; margin: 0 0 2rem; color: var(--muted); }}
+  body {{ margin: 0; padding: 2.25rem 1.25rem 3rem; background: var(--canvas);
+          color: var(--ink); font: 1rem/1.5 var(--font-sans); }}
+  main {{ max-width: 38rem; margin: 0 auto; }}
+  h1, h2 {{ font-family: var(--font-sans); font-weight: 700; line-height: 1.25;
+            letter-spacing: -.015em; }}
+  h1 {{ font-size: 1.65rem; margin: 0 0 .25rem; }}
+  h2 {{ font-size: 1.25rem; margin: 0 0 .25rem; overflow-wrap: anywhere; }}
+  .lede {{ margin: 0 0 1.25rem; color: var(--muted); }}
   a {{ color: inherit; text-underline-offset: .2em; }}
-  :focus-visible {{ outline: 3px solid var(--kept); outline-offset: 3px; }}
+  :focus-visible {{ outline: 3px solid var(--keep); outline-offset: 3px; }}
 
-  .drop {{ position: relative; display: block; padding: 2.25rem 1.5rem;
-           border: 2px dashed var(--rule); border-radius: .75rem;
-           background: var(--sheet); transition: border-color .15s, background .15s; }}
-  .drop strong {{ display: block; font-size: 1.1rem; }}
-  .drop .hint {{ display: block; color: var(--muted); }}
-  .drop .chosen {{ display: none; margin-top: .75rem; color: var(--muted);
-                   overflow-wrap: anywhere; }}
-  .drop.ready .chosen {{ color: var(--ink); font-weight: 600; }}
+  .sheet {{ padding: 1.5rem; border: 1px solid var(--line);
+            border-top: 4px solid var(--keep); border-radius: .5rem;
+            background: var(--paper); }}
+
+  .drop {{ position: relative; display: flex; flex-direction: column;
+           align-items: center; text-align: center; padding: 1.75rem 1.25rem;
+           border: 2px dashed var(--drop-line); border-radius: .5rem;
+           background: var(--paper); transition: border-color .15s, background .15s; }}
+  .drop-icon {{ color: var(--muted); margin-bottom: .5rem; }}
+  .drop strong {{ display: block; font-size: 1.05rem; }}
+  .drop .hint {{ display: block; margin-top: .15rem; color: var(--muted);
+                 font-size: .92rem; }}
+  .drop .chosen {{ display: none; margin-top: .75rem; padding: .25rem .7rem;
+                   border-radius: 999px; background: var(--canvas);
+                   color: var(--muted); font-size: .9rem; overflow-wrap: anywhere; }}
+  .drop.ready .drop-icon {{ color: var(--keep); }}
+  .drop.ready .chosen {{ background: var(--paper); color: var(--ink);
+                         font-weight: 600; border: 1px solid var(--line); }}
   .drop input {{ margin-top: 1rem; max-width: 100%; }}
   .js .drop {{ cursor: pointer; }}
   .js .drop input {{ position: absolute; inset: 0; width: 100%; height: 100%;
                      margin: 0; opacity: 0; cursor: pointer; }}
-  .js .drop .chosen {{ display: block; }}
-  .drop:hover, .drop.over {{ border-color: var(--kept); }}
-  .drop.ready {{ border-style: solid; border-color: var(--kept); }}
-  .drop:focus-within {{ outline: 3px solid var(--kept); outline-offset: 3px; }}
+  .js .drop .chosen {{ display: inline-block; }}
+  .drop:hover, .drop.over {{ border-color: var(--keep); }}
+  .drop.ready {{ border-style: solid; border-color: var(--keep);
+                 background: var(--keep-soft); }}
+  .drop:focus-within {{ outline: 3px solid var(--keep); outline-offset: 3px; }}
 
   .actions {{ display: flex; flex-wrap: wrap; align-items: center;
-              gap: .75rem 1.25rem; margin-top: 1.25rem; }}
-  button, .btn {{ display: inline-block; padding: .7rem 1.3rem; border: 0;
-                  border-radius: .5rem; background: var(--kept); color: var(--kept-ink);
+              gap: .75rem 1.25rem; margin-top: 1.15rem; }}
+  button, .btn {{ display: inline-block; padding: .75rem 1.4rem; border: 0;
+                  border-radius: .45rem; background: var(--keep); color: var(--keep-ink);
                   font: inherit; font-weight: 600; text-decoration: none;
                   cursor: pointer; }}
-  button:hover, .btn:hover {{ background: var(--kept-hover); }}
+  button:hover, .btn:hover {{ background: var(--keep-hover); }}
   button[disabled] {{ opacity: .65; cursor: progress; }}
   .status {{ display: flex; align-items: center; gap: .6rem; margin: 0;
-             color: var(--muted); }}
+             color: var(--muted); font-size: .95rem; }}
   .status[hidden] {{ display: none; }}
   .spinner {{ flex: none; width: 1.1rem; height: 1.1rem; border-radius: 50%;
-              border: 3px solid var(--rule); border-top-color: var(--kept);
+              border: 3px solid var(--line); border-top-color: var(--keep);
               animation: spin .8s linear infinite; }}
   @keyframes spin {{ to {{ transform: rotate(360deg); }} }}
 
-  .error {{ margin: 0 0 1.25rem; padding: .85rem 1rem; border-radius: .5rem;
-            background: var(--error-bg); color: var(--error); font-weight: 600; }}
-  .warn {{ margin: 1rem 0; padding: .85rem 1rem; border-left: 4px solid var(--foil);
-           background: var(--foil-bg); }}
+  .rules {{ display: grid; grid-template-columns: auto 1fr; gap: .4rem 1rem;
+            margin: 1.25rem 0 0; padding: 1rem 0 0; border-top: 1px solid var(--line);
+            font-size: .92rem; }}
+  .rules dt {{ display: flex; align-items: center; gap: .45rem;
+               font-weight: 600; white-space: nowrap; }}
+  .rules dt::before {{ content: ""; width: .7rem; height: .7rem;
+                       border-radius: 2px; flex: none; }}
+  .rules dt.in::before {{ background: var(--keep); }}
+  .rules dt.out::before {{ background: var(--hatch-bg) repeating-linear-gradient(
+                            135deg, var(--hatch) 0 2px, transparent 2px 5px); }}
+  .rules dd {{ margin: 0; color: var(--muted); }}
 
-  .sheet {{ padding: 1.75rem; border: 1px solid var(--rule); border-radius: .75rem;
-            background: var(--sheet); }}
-  .summary {{ margin: 0 0 1.5rem; color: var(--muted); }}
+  .error {{ margin: 0 0 1rem; padding: .75rem 1rem; border-radius: .45rem;
+            background: var(--err-bg); color: var(--err); font-weight: 600; }}
+  .warn {{ margin: .9rem 0; padding: .75rem 1rem; border-left: 4px solid var(--warn);
+           background: var(--warn-bg); color: var(--warn); font-size: .95rem; }}
+
+  .summary {{ margin: 0 0 1.15rem; color: var(--muted); }}
   .summary strong {{ color: var(--ink); }}
 
-  .map {{ display: flex; gap: 2px; height: 3rem; }}
+  .map {{ display: flex; gap: 2px; height: 2.5rem; }}
   .seg {{ flex-basis: 0; min-width: 4px; border-radius: 3px; }}
-  .seg.kept {{ background: var(--kept); }}
+  .seg.kept {{ background: var(--keep); }}
   .seg.private {{ background: var(--hatch-bg) repeating-linear-gradient(
                     135deg, var(--hatch) 0 2px, transparent 2px 7px); }}
   .seg.middle {{ display: flex; align-items: center; justify-content: center;
                  overflow: hidden; padding: 0 .5rem; color: var(--muted);
-                 font-size: .85rem; white-space: nowrap; }}
+                 font-size: .82rem; white-space: nowrap; }}
   .seg.middle span {{ padding: .1rem .45rem; border-radius: .25rem;
-                      background: var(--sheet); overflow: hidden;
+                      background: var(--paper); overflow: hidden;
                       text-overflow: ellipsis; }}
-  .axis {{ display: flex; justify-content: space-between; margin-top: .35rem;
-           color: var(--muted); font-size: .85rem; font-variant-numeric: tabular-nums; }}
-  .legend {{ display: flex; flex-wrap: wrap; gap: .4rem 1.25rem; margin: .75rem 0 0;
-             padding: 0; list-style: none; font-size: .9rem; }}
+  .axis {{ display: flex; justify-content: space-between; margin-top: .3rem;
+           color: var(--muted); font-size: .82rem; font-variant-numeric: tabular-nums; }}
+  .legend {{ display: flex; flex-wrap: wrap; gap: .4rem 1.25rem; margin: .65rem 0 0;
+             padding: 0; list-style: none; font-size: .88rem; }}
   .legend li {{ display: flex; align-items: center; gap: .45rem; }}
-  .legend .seg {{ flex: none; width: 1.4rem; height: .9rem; }}
+  .legend .seg {{ flex: none; width: 1.3rem; height: .85rem; }}
 
-  table {{ width: 100%; margin: 1.75rem 0 0; border-collapse: collapse; }}
-  th, td {{ padding: .65rem .5rem; border-bottom: 1px solid var(--rule);
+  table {{ width: 100%; margin: 1.25rem 0 0; border-collapse: collapse; }}
+  th, td {{ padding: .55rem .4rem; border-bottom: 1px solid var(--line);
             text-align: left; vertical-align: top; }}
-  thead th {{ padding-top: 0; color: var(--muted); font-size: .9rem; font-weight: 500; }}
+  thead th {{ padding-top: 0; color: var(--muted); font-size: .88rem; font-weight: 500; }}
   td {{ font-variant-numeric: tabular-nums; }}
-  td.count {{ color: var(--muted); text-align: right; }}
+  td.count {{ color: var(--muted); text-align: right; white-space: nowrap; }}
   thead th.count {{ text-align: right; }}
-  .missing {{ color: var(--error); font-weight: 600; }}
-  .estimated {{ display: inline-block; margin-left: .6rem; color: var(--foil);
-                font-size: .85rem; }}
+  .missing {{ color: var(--err); font-weight: 600; }}
+  .estimated {{ display: inline-block; margin-left: .5rem; color: var(--warn);
+                font-size: .84rem; }}
 
-  .check {{ margin: 1.5rem 0 0; padding: .85rem 1rem; border-left: 4px solid var(--foil);
-            background: var(--foil-bg); }}
-  .check strong {{ display: block; }}
+  .check {{ margin: 1.15rem 0 0; padding: .75rem 1rem; border-left: 4px solid var(--warn);
+            background: var(--warn-bg); color: var(--warn); font-size: .95rem; }}
+  .check strong {{ display: inline; }}
 
   @media (max-width: 30rem) {{
-    body {{ padding-top: 2rem; }}
-    .sheet {{ padding: 1.25rem; }}
+    body {{ padding-top: 1.5rem; }}
+    .sheet {{ padding: 1.15rem; }}
     .seg.middle span {{ display: none; }}
+    .rules {{ grid-template-columns: 1fr; gap: .25rem; }}
+    .rules dd {{ margin-bottom: .4rem; }}
   }}
   @media (prefers-reduced-motion: reduce) {{
     .spinner {{ animation: none; }}
@@ -166,8 +234,8 @@ PAGE = """<!doctype html>
 </head>
 <body>
 <main>
-<h1>Thesis Non-Fulltext Splitter</h1>
-<p class="lede">Upload a full-text thesis. The public PDF keeps five sections: {sections}. Every other page stays private.</p>
+<h1>Pemisah PDF Tugas Akhir</h1>
+<p class="lede">Ambil halaman publik dari PDF tugas akhir.</p>
 {body}
 </main>
 </body>
@@ -175,29 +243,51 @@ PAGE = """<!doctype html>
 """
 
 FORM = (
-    f"""<form method="post" action="/inspect" enctype="multipart/form-data">
+    f"""<section class="sheet">
+<form method="post" action="/inspect" enctype="multipart/form-data">
   <label class="drop" for="file">
-    <strong>Choose the full-text PDF</strong>
-    <span class="hint">or drop it here. PDF only, up to {MAX_UPLOAD // (1024 * 1024)} MB.</span>
-    <span class="chosen" id="chosen">No file chosen</span>
+    <svg class="drop-icon" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+      <polyline points="14 2 14 8 20 8"/>
+      <line x1="12" y1="18" x2="12" y2="12"/>
+      <polyline points="9 15 12 12 15 15"/>
+    </svg>
+    <strong>Pilih berkas PDF</strong>
+    <span class="hint">atau seret ke sini (maks. {MAX_UPLOAD // (1024 * 1024)} MB)</span>
+    <span class="chosen" id="chosen">Belum ada berkas dipilih</span>
     <input id="file" name="file" type="file" accept="application/pdf" required>
   </label>
   <div class="actions">
-    <button type="submit">Inspect file</button>
+    <button type="submit">Proses PDF</button>
     <p id="status" class="status" hidden aria-live="polite">
       <span class="spinner" aria-hidden="true"></span>
-      Inspecting. A long thesis can take up to a minute.
+      Sedang memproses. Berkas tebal butuh hingga satu menit.
     </p>
   </div>
 </form>
+<dl class="rules">
+  <dt class="in">Masuk</dt>
+  <dd>{SECTIONS}</dd>
+  <dt class="out">Tidak masuk</dt>
+  <dd>Daftar isi, daftar tabel/gambar/lampiran, bab tengah, lampiran</dd>
+</dl>
+</section>
 """
     """<script>
   var form = document.querySelector("form");
   var input = form.querySelector("#file");
   var drop = form.querySelector(".drop");
+  function formatSize(bytes) {
+    if (bytes < 1024 * 1024) {
+      return Math.max(1, Math.round(bytes / 1024)) + " KB";
+    }
+    return (bytes / (1024 * 1024)).toFixed(1).replace(".", ",") + " MB";
+  }
   input.addEventListener("change", function () {
     var file = input.files[0];
-    form.querySelector("#chosen").textContent = file ? file.name : "No file chosen";
+    form.querySelector("#chosen").textContent = file
+      ? file.name + " (" + formatSize(file.size) + ")"
+      : "Belum ada berkas dipilih";
     drop.classList.toggle("ready", Boolean(file));
   });
   ["dragenter", "dragover"].forEach(function (type) {
@@ -209,7 +299,7 @@ FORM = (
   form.addEventListener("submit", function () {
     var button = form.querySelector("button");
     button.disabled = true;
-    button.textContent = "Inspecting\\u2026";
+    button.textContent = "Memproses\\u2026";
     form.querySelector("#status").hidden = false;
   });
 </script>
@@ -218,7 +308,7 @@ FORM = (
 
 
 def render(body):
-    return PAGE.format(body=body, sections=SECTIONS).encode()
+    return PAGE.format(body=body).encode()
 
 
 def form_page(message=""):
@@ -229,10 +319,9 @@ def form_page(message=""):
 
 
 def page_map(ranges, total):
-    spans = sorted(
-        (span, label) for key, label in LABELS.items() if (span := ranges[key])
-    )
-    first_chapter, last_chapter = ranges["first_chapter"], ranges["last_chapter"]
+    spans = sorted((span, UI_LABELS[key]) for key in LABELS for span in ranges[key])
+    first_chapter = ranges["first_chapter"][0] if ranges["first_chapter"] else None
+    last_chapter = ranges["last_chapter"][0] if ranges["last_chapter"] else None
     middle = (
         (first_chapter[1] + 1, last_chapter[0] - 1)
         if first_chapter and last_chapter
@@ -252,13 +341,13 @@ def page_map(ranges, total):
     for kind, first, last, label in segments:
         pages = last - first + 1
         if kind == "kept":
-            title = f"{label}, pages {first}–{last}"
+            title = f"{label}: hal. {first}–{last}"
             inner, extra = "", ""
         elif (first, last) == middle:
-            title = f"Middle chapters, pages {first}–{last}, private"
-            inner, extra = "<span>Middle chapters, private</span>", " middle"
+            title = f"Bab tengah: hal. {first}–{last} (tidak masuk)"
+            inner, extra = "<span>Bab tengah tidak masuk</span>", " middle"
         else:
-            title = f"Pages {first}–{last}, private"
+            title = f"Hal. {first}–{last} (tidak masuk)"
             inner, extra = "", ""
         parts.append(
             f'<span class="seg {kind}{extra}" style="flex-grow:{pages}" '
@@ -267,35 +356,34 @@ def page_map(ranges, total):
 
     described = ", ".join(f"{label} {a}–{b}" for (a, b), label in spans)
     return (
-        f'<div class="map" role="img" aria-label="Public pages: {described}. '
-        f'All other pages are private.">{"".join(parts)}</div>'
-        f'<div class="axis" aria-hidden="true"><span>Page 1</span>'
-        f"<span>Page {total}</span></div>"
+        f'<div class="map" role="img" aria-label="Halaman publik: {described}. '
+        f'Halaman lain tidak masuk.">{"".join(parts)}</div>'
+        f'<div class="axis" aria-hidden="true"><span>Hal. 1</span>'
+        f"<span>Hal. {total}</span></div>"
         f'<ul class="legend" aria-hidden="true">'
-        f'<li><span class="seg kept"></span>In the public PDF</li>'
-        f'<li><span class="seg private"></span>Stays private</li></ul>'
+        f'<li><span class="seg kept"></span>Masuk PDF publik</li>'
+        f'<li><span class="seg private"></span>Tidak masuk</li></ul>'
     )
 
 
 def result_page(name, total, ranges, guessed, token, blank):
     rows = []
-    for key, label in LABELS.items():
-        span = ranges[key]
-        if span:
-            pages = span[1] - span[0] + 1
+    for key in LABELS:
+        label = UI_LABELS[key]
+        spans = ranges[key]
+        if spans:
+            pages = sum(last - first + 1 for first, last in spans)
+            formatted = ", ".join(f"{first}–{last}" for first, last in spans)
             note = (
-                '<span class="estimated">Estimated, no heading found</span>'
+                '<span class="estimated">Perkiraan (tanpa judul)</span>'
                 if key in guessed
                 else ""
             )
-            cells = (
-                f"<td>{span[0]}–{span[1]}{note}</td>"
-                f"<td class='count'>{pages} {'page' if pages == 1 else 'pages'}</td>"
-            )
+            cells = f"<td>{formatted}{note}</td>" f"<td class='count'>{pages} hal.</td>"
         else:
             cells = (
-                "<td class='missing'>Not found</td>"
-                "<td class='count'>Set by hand</td>"
+                "<td class='missing'>Tidak ditemukan</td>"
+                "<td class='count'>Isi manual</td>"
             )
         rows.append(f"<tr><th scope='row'>{label}</th>{cells}</tr>")
 
@@ -303,29 +391,28 @@ def result_page(name, total, ranges, guessed, token, blank):
     if blank:
         warn = (
             '<p class="warn" role="alert">'
-            + html.escape(SCANNED_WARNING.format(n=blank))
+            + html.escape(UI_SCANNED_WARNING.format(n=blank))
             + "</p>"
         )
 
-    spans = [span for span in ranges.values() if span]
+    spans = [span for key_spans in ranges.values() for span in key_spans]
     kept = sum(last - first + 1 for first, last in spans)
     if kept:
-        summary = f"The public PDF keeps <strong>{kept}</strong> of {total} pages."
+        summary = f"<strong>{kept}</strong> dari {total} halaman masuk PDF publik"
     else:
-        summary = f"No public section was found in {total} pages."
+        summary = f"Tidak ada bagian yang terdeteksi dari {total} halaman."
 
-    actions = '<a href="/">Inspect another file</a>'
+    actions = '<a href="/">Proses berkas lain</a>'
     if token:
         actions = (
-            f'<a class="btn" href="/download/{token}">Download public PDF</a>' + actions
+            f'<a class="btn" href="/download/{token}">Unduh PDF Publik</a>' + actions
         )
 
     check = ""
     if kept:
         check = (
-            '<p class="check"><strong>Check every range before you upload.</strong> '
-            "Compare each range with the full text. Take extra care when the "
-            "last chapter also holds the discussion.</p>"
+            '<p class="check"><strong>Cek halaman sebelum unggah.</strong> '
+            "Pastikan bab terakhir tidak memuat pembahasan.</p>"
         )
 
     return render(
@@ -334,8 +421,8 @@ def result_page(name, total, ranges, guessed, token, blank):
         f'<p class="summary">{summary}</p>'
         f"{warn}"
         f"{page_map(ranges, total) if kept else ''}"
-        f"<table><thead><tr><th scope='col'>Section</th>"
-        f"<th scope='col'>PDF pages</th><th scope='col' class='count'>Length</th>"
+        f"<table><thead><tr><th scope='col'>Bagian</th>"
+        f"<th scope='col'>Halaman</th><th scope='col' class='count'>Jumlah</th>"
         f"</tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table>"
         f"{check}"
@@ -374,7 +461,10 @@ class Handler(BaseHTTPRequestHandler):
                 entry = self.results.get(self.path[len("/download/") :])
             if not entry:
                 self.reply(
-                    404, form_page("Result file has expired. Please upload again.")
+                    404,
+                    form_page(
+                        "Berkas hasil sudah kedaluwarsa. Unggah ulang berkas Anda."
+                    ),
                 )
                 return
             path, name = entry
@@ -382,16 +472,19 @@ class Handler(BaseHTTPRequestHandler):
                 data = path.read_bytes()
             except FileNotFoundError:
                 self.reply(
-                    404, form_page("Result file has expired. Please upload again.")
+                    404,
+                    form_page(
+                        "Berkas hasil sudah kedaluwarsa. Unggah ulang berkas Anda."
+                    ),
                 )
                 return
             self.reply(200, data, "application/pdf", name)
         else:
-            self.reply(404, form_page("Page not found."))
+            self.reply(404, form_page("Halaman tidak ditemukan."))
 
     def do_POST(self):
         if self.path != "/inspect":
-            self.reply(404, form_page("Page not found."))
+            self.reply(404, form_page("Halaman tidak ditemukan."))
             return
 
         try:
@@ -399,21 +492,25 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             length = 0
         if length <= 0:
-            self.reply(400, form_page("No file uploaded. Please choose a PDF file."))
+            self.reply(
+                400, form_page("Belum ada berkas dipilih. Pilih satu berkas PDF.")
+            )
             return
         if length > MAX_UPLOAD:
             self.reply(
                 413,
                 form_page(
-                    f"File exceeds the {MAX_UPLOAD // (1024 * 1024)} MB limit. "
-                    "Please compress it and upload again."
+                    f"Ukuran berkas melebihi {MAX_UPLOAD // (1024 * 1024)} MB. "
+                    "Perkecil ukurannya, lalu unggah ulang."
                 ),
             )
             return
 
         name, blob = self.read_upload(length)
         if not blob:
-            self.reply(400, form_page("No file uploaded. Please choose a PDF file."))
+            self.reply(
+                400, form_page("Belum ada berkas dipilih. Pilih satu berkas PDF.")
+            )
             return
 
         upload = self.workdir / f"{uuid.uuid4().hex}.pdf"
@@ -425,7 +522,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(
                 400,
                 form_page(
-                    "Unable to read file. Make sure it is a valid, unlocked PDF."
+                    "Berkas tidak dapat dibaca. Pastikan berkas PDF valid dan tidak dikunci kata sandi."
                 ),
             )
         finally:
@@ -453,7 +550,7 @@ class Handler(BaseHTTPRequestHandler):
         if sum(len(p.strip()) for p in pages) == 0:
             self.reply(
                 200,
-                result_page(name, total, {k: None for k in LABELS}, set(), None, total),
+                result_page(name, total, {k: [] for k in LABELS}, set(), None, total),
             )
             return
 
