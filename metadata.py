@@ -49,15 +49,15 @@ class MetadataResult:
     warnings: tuple[str, ...]
 
 
-XML_ILLEGAL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+XML_ILLEGAL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 LIGATURES = {
-    "ﬀ": "ff",
-    "ﬁ": "fi",
-    "ﬂ": "fl",
-    "ﬃ": "ffi",
-    "ﬄ": "ffl",
-    "ﬅ": "st",
-    "ﬆ": "st",
+    "\ufb00": "ff",
+    "\ufb01": "fi",
+    "\ufb02": "fl",
+    "\ufb03": "ffi",
+    "\ufb04": "ffl",
+    "\ufb05": "st",
+    "\ufb06": "st",
 }
 PAGE_NUMBER = re.compile(
     r"^([ivxlcdm]+|\d{1,4}|-\s*\d+\s*-|Halaman\s+\d+)$", re.IGNORECASE
@@ -65,8 +65,8 @@ PAGE_NUMBER = re.compile(
 
 
 def clean_text(text: str) -> str:
-    text = BIDI.sub("", text).replace("", "").replace("", "")
-    text = text.replace(" ", " ")
+    text = BIDI.sub("", text).replace("\u200b", "").replace("\ufeff", "")
+    text = text.replace("\u00a0", " ")
     return "".join(LIGATURES.get(c, c) for c in text)
 
 
@@ -229,10 +229,10 @@ def selftest() -> None:
             '<block xMin="80" yMin="100" xMax="500" yMax="136">'
             '<line xMin="80" yMin="100" xMax="500" yMax="119.4">'
             '<word xMin="80" yMin="100" xMax="200" yMax="119.4">ANALISIS\x0b</word>'
-            '<word xMin="210" yMin="100" xMax="310" yMax="119.4">ﬁlter</word>'
+            '<word xMin="210" yMin="100" xMax="310" yMax="119.4">\ufb01lter</word>'
             "</line>"
             '<line xMin="80" yMin="116.1" xMax="500" yMax="135.5">'
-            '<word xMin="80" yMin="116.1" xMax="200" yMax="135.5">m³</word>'
+            '<word xMin="80" yMin="116.1" xMax="200" yMax="135.5">m\u00b3</word>'
             "</line></block>"
             '<block xMin="64" yMin="200" xMax="100" yMax="212">'
             '<line xMin="64" yMin="200" xMax="100" yMax="212">'
@@ -251,7 +251,7 @@ def selftest() -> None:
         pages = parse_bbox_layout(raw_xml)
         assert len(pages) == 1
         texts = [line.text for line in pages[0].lines]
-        assert texts == ["ANALISIS filter", "m³", "Nama : Budi"], texts
+        assert texts == ["ANALISIS filter", "m\u00b3", "Nama : Budi"], texts
 
     def test_namespace_and_start_page():
         xml = _fixture_xml([(600, 800, [(50, 300, 150, 312, "Hello world")])])
@@ -279,6 +279,17 @@ def selftest() -> None:
         )
         assert [len(p.lines) for p in pages] == [1, 1, 1, 2, 2]
 
+    def test_clean_text():
+        assert clean_text("a\u200bb\ufeff c\u00a0d") == "ab c d"
+        assert clean_text("\ufb03x\u00b3") == "ffix\u00b3"
+        assert clean_text("\u200fabc\u202c") == "abc"
+
+    def test_noncharacters_do_not_break_parsing():
+        xml = _fixture_xml([(600, 800, [(50, 300, 150, 312, "Ab\ufffe\uffffc d")])])
+        assert parse_bbox_layout(xml)[0].lines[0].text == "Abc d"
+
+    test_clean_text()
+    test_noncharacters_do_not_break_parsing()
     test_parse_bbox_layout()
     test_namespace_and_start_page()
     test_running_footer_exempts_first_pages()
