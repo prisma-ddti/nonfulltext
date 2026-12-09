@@ -192,6 +192,120 @@ def read_front_layout(pdf_path: Path, last_page: int) -> list[PageLayout]:
     return parse_bbox_layout(proc.stdout)
 
 
+DOC_TYPE = re.compile(
+    r"SKRIPSI|TESIS|DISERTASI|TUGAS AKHIR|PROPOSAL SKRIPSI|THESIS|DISSERTATION",
+    re.IGNORECASE,
+)
+SUBMISSION = re.compile(
+    r"^(?:DIAJUKAN|DISUSUN\s+SEBAGAI|SUBMITTED|A\s+THESIS)\b", re.IGNORECASE
+)
+AUTHOR_ANCHOR = re.compile(
+    r"^(?:DISUSUN\s+OLEH|DIAJUKAN\s+OLEH|OLEH|PENULIS|BY|\u0625\u0639\u062f\u0627\u062f)\b",
+    re.IGNORECASE,
+)
+INSTITUTION_LINE = re.compile(
+    r"^(?:UNIVERSITAS|INSTITUT|POLITEKNIK|SEKOLAH TINGGI|FAKULTAS|PROGRAM STUDI)\b",
+    re.IGNORECASE,
+)
+COVER_CUE = re.compile(
+    r"\b(?:SKRIPSI|TESIS|DISERTASI|TUGAS AKHIR|THESIS|DISSERTATION|UNIVERSITAS"
+    r"|INSTITUT|POLITEKNIK|SEKOLAH TINGGI|OLEH)\b",
+    re.IGNORECASE,
+)
+NON_COVER_HEAD = re.compile(
+    r"(?:LEMBAR|HALAMAN)?\s*(?:PERSETUJUAN|PENGESAHAN|PERNYATAAN)", re.IGNORECASE
+)
+APPROVAL_HEAD = re.compile(
+    r"(?:LEMBAR|HALAMAN)?\s*(?:PERSETUJUAN|PENGESAHAN)", re.IGNORECASE
+)
+SUMMARY_HEAD = re.compile(r"(?:RINGKASAN|ABSTRAK|ABSTRACT)\b", re.IGNORECASE)
+WRAP_DASH = re.compile(r"(?<![\s\-\u2013\u2010\u2011])[-\u2013\u2010\u2011]$")
+SOFT_HYPHEN = chr(0xAD)
+TOKEN = re.compile(r"[^\W_]{4,}")
+
+
+def join_wrapped_lines(lines: list[str]) -> str:
+    out, glue = "", False
+    for raw in lines:
+        line = raw.replace(SOFT_HYPHEN, "").strip()
+        if not line:
+            continue
+        out = line if not out else out + ("" if glue else " ") + line
+        glue = raw.rstrip().endswith(SOFT_HYPHEN) or bool(WRAP_DASH.search(line))
+    return re.sub(r" {2,}", " ", out)
+
+
+def _head_matches(page: PageLayout, pattern, count: int) -> bool:
+    return any(pattern.match(l.text.strip()) for l in page.lines[:count])
+
+
+def _cover_page(layout_pages: list[PageLayout]) -> PageLayout | None:
+    for page in layout_pages[:3]:
+        if _head_matches(page, NON_COVER_HEAD, 3):
+            continue
+        if sum(1 for l in page.lines if COVER_CUE.search(l.text)) >= 3:
+            return page
+    return None
+
+
+def _title_lines(page: PageLayout) -> list[str]:
+    picked, prev = [], None
+    for line in page.lines:
+        text = line.text.strip()
+        if prev is None:
+            if SUBMISSION.match(text) or AUTHOR_ANCHOR.match(text):
+                break
+            if DOC_TYPE.fullmatch(text) or INSTITUTION_LINE.match(text):
+                continue
+        else:
+            gap = line.y0 - prev.y1
+            prev_h, h = prev.y1 - prev.y0, line.y1 - line.y0
+            if (
+                DOC_TYPE.fullmatch(text)
+                or SUBMISSION.match(text)
+                or AUTHOR_ANCHOR.match(text)
+                or gap > max(55.0, 3.5 * prev_h)
+            ):
+                break
+            if INSTITUTION_LINE.match(text) and (
+                gap > 2.2 * prev_h
+                or abs(h - prev_h) > 0.25 * prev_h
+                or line.y0 > 0.60 * page.height
+            ):
+                break
+        picked.append(text)
+        prev = line
+    return picked
+
+
+def _recall(title: str, page: PageLayout) -> float:
+    wanted = set(TOKEN.findall(title.lower()))
+    have = set(TOKEN.findall(" ".join(l.text for l in page.lines).lower()))
+    return len(wanted & have) / len(wanted)
+
+
+def extract_title(layout_pages: list[PageLayout]) -> tuple[str, list[str]]:
+    cover = _cover_page(layout_pages)
+    title = join_wrapped_lines(_title_lines(cover)) if cover else ""
+    if not title:
+        return "", ["title_not_found"]
+    warnings = []
+    if cover.number > 1:
+        warnings.append("cover_scanned_fallback")
+        sources = [
+            p
+            for p in layout_pages
+            if p.number != cover.number
+            and (
+                _head_matches(p, APPROVAL_HEAD, 3) or _head_matches(p, SUMMARY_HEAD, 5)
+            )
+        ]
+        if sources and TOKEN.search(title.lower()):
+            if max(_recall(title, p) for p in sources) < 0.70:
+                warnings.append("cover_fallback_mismatch")
+    return title, warnings
+
+
 def _fixture_xml(pages) -> str:
     """Build bbox-layout XML from [(width, height, [(x0, y0, x1, y1, text), ...]), ...]."""
     out = ["<html><body><doc>"]
@@ -288,6 +402,126 @@ def selftest() -> None:
         xml = _fixture_xml([(600, 800, [(50, 300, 150, 312, "Ab\ufffe\uffffc d")])])
         assert parse_bbox_layout(xml)[0].lines[0].text == "Abc d"
 
+    def cover_pages(pages):
+        return parse_bbox_layout(
+            _fixture_xml(
+                [
+                    (
+                        595.32,
+                        841.92,
+                        [(x0, y, x1, y + h, t) for x0, y, x1, h, t in rows],
+                    )
+                    for rows in pages
+                ]
+            )
+        )
+
+    def row(y, text, h=19.4):
+        return (60, y, 535, h, text)
+
+    def test_title_standard_cover():
+        pages = cover_pages(
+            [
+                [
+                    (280, 20, 290, 14, "i"),
+                    row(100, "ANALISIS KAPASITAS SALURAN DENGAN HEC-"),
+                    row(123, "RAS DAN EPA SWMM\u2013"),
+                    row(146, "Based UNTUK KAWASAN KEDUNGLURAH \u2013"),
+                    row(169, "GANDUSARI"),
+                    row(400, "SKRIPSI"),
+                    row(500, "Oleh:"),
+                    row(540, "Fulan bin Fulan"),
+                    row(700, "UNIVERSITAS ISLAM MALANG"),
+                ]
+            ]
+        )
+        title, warnings = extract_title(pages)
+        expected = (
+            "ANALISIS KAPASITAS SALURAN DENGAN HEC-RAS DAN EPA SWMM\u2013Based "
+            "UNTUK KAWASAN KEDUNGLURAH \u2013 GANDUSARI"
+        )
+        assert title == expected, title
+        assert warnings == [], warnings
+
+    def test_title_keeps_institution_phrase():
+        pages = cover_pages(
+            [
+                [
+                    row(150, "EVALUASI LAYANAN PERPUSTAKAAN"),
+                    row(173, "UNIVERSITAS ISLAM MALANG"),
+                    row(400, "SKRIPSI"),
+                    row(500, "Oleh:"),
+                ]
+            ]
+        )
+        title, warnings = extract_title(pages)
+        expected = "EVALUASI LAYANAN PERPUSTAKAAN UNIVERSITAS ISLAM MALANG"
+        assert (title, warnings) == (expected, []), (title, warnings)
+
+    def test_title_after_leading_doc_type():
+        pages = cover_pages(
+            [
+                [
+                    row(100, "SKRIPSI"),
+                    row(200, "PENGARUH SUHU TERHADAP LAJU KOROSI"),
+                    row(223, "BAJA KARBON"),
+                    row(330, "Diajukan sebagai salah satu syarat"),
+                    row(500, "Oleh:"),
+                    row(700, "UNIVERSITAS ISLAM MALANG"),
+                ]
+            ]
+        )
+        title, warnings = extract_title(pages)
+        expected = "PENGARUH SUHU TERHADAP LAJU KOROSI BAJA KARBON"
+        assert (title, warnings) == (expected, []), (title, warnings)
+
+    def stale_cover_pages(summary):
+        return cover_pages(
+            [
+                [],
+                [
+                    row(100, "SKRIPSI"),
+                    row(200, "SIMULASI JARINGAN DISTRIBUSI AIR BERSIH"),
+                    row(223, "MENGGUNAKAN EPANET 2.2 DI DESA CONTOH"),
+                    row(400, "Oleh:"),
+                    row(700, "UNIVERSITAS ISLAM MALANG"),
+                ],
+                [row(100, "KATA PENGANTAR")],
+                [row(100, "RINGKASAN"), row(150, summary)],
+            ]
+        )
+
+    def test_title_stale_cover_mismatch():
+        pages = stale_cover_pages("Penelitian memodelkan banjir sungai dengan HEC-RAS.")
+        title, warnings = extract_title(pages)
+        expected = "SIMULASI JARINGAN DISTRIBUSI AIR BERSIH MENGGUNAKAN EPANET 2.2 DI DESA CONTOH"
+        assert title == expected, title
+        assert warnings == [
+            "cover_scanned_fallback",
+            "cover_fallback_mismatch",
+        ], warnings
+
+    def test_title_stale_cover_match():
+        pages = stale_cover_pages(
+            "Simulasi jaringan distribusi air bersih menggunakan EPANET di desa contoh."
+        )
+        warnings = extract_title(pages)[1]
+        assert warnings == ["cover_scanned_fallback"], warnings
+
+    def test_title_not_found():
+        pages = cover_pages([[], [], []])
+        assert extract_title(pages) == ("", ["title_not_found"])
+
+    def test_join_soft_hyphen():
+        assert join_wrapped_lines(["peng" + SOFT_HYPHEN, "airan  baru"]) == "pengairan baru"
+
+    test_join_soft_hyphen()
+    test_title_standard_cover()
+    test_title_keeps_institution_phrase()
+    test_title_after_leading_doc_type()
+    test_title_stale_cover_mismatch()
+    test_title_stale_cover_match()
+    test_title_not_found()
     test_clean_text()
     test_noncharacters_do_not_break_parsing()
     test_parse_bbox_layout()
