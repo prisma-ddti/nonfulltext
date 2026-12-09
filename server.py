@@ -57,11 +57,11 @@ UI_SCANNED_WARNING = (
 UI_META_NOTES = {
     "title_not_found": "Judul tidak ditemukan. Isi judul secara manual.",
     "cover_scanned_fallback": (
-        "Sampul berupa gambar. Judul dan nama penulis diambil dari halaman lain. "
+        "Sampul berupa gambar. Sistem mengambil judul dan nama penulis dari halaman lain. "
         "Periksa keduanya."
     ),
     "cover_fallback_mismatch": (
-        "Judul di sampul berbeda dengan judul di halaman lain. Periksa judul."
+        "Judul di sampul berbeda dari judul di halaman lain. Periksa judul."
     ),
     "author_not_found": "Nama penulis tidak ditemukan. Isi nama penulis secara manual.",
     "author_mononym": "Nama penulis hanya satu kata. Periksa urutan namanya.",
@@ -72,25 +72,35 @@ UI_META_NOTES = {
         "Nama penulis memuat inisial. Periksa nama belakang dan nama depan."
     ),
     "abstract_not_found": (
-        "Abstrak Bahasa Indonesia tidak ditemukan. Isi abstrak secara manual."
+        "Abstrak bahasa Indonesia tidak ditemukan. Isi abstrak secara manual."
     ),
     "abstract_heading_fallback": (
-        "Abstrak diambil dari bagian berjudul ABSTRACT. "
+        "Sistem mengambil abstrak dari bagian berjudul ABSTRACT. "
         "Periksa bahasa, awal, dan akhir abstrak."
     ),
 }
 UI_META_NOTE_DEFAULT = "Periksa kembali draf ini."
 
 META_FIELDS = (
-    ("meta-title", "Judul", "title", "input", "Salin judul"),
+    ("meta-title", "Judul", "", "title", "textarea", 3, "Salin judul"),
     (
         "meta-author",
-        "Penulis (Nama belakang, Nama depan)",
+        "Penulis",
+        "Nama belakang, Nama depan",
         "author",
         "input",
+        0,
         "Salin penulis",
     ),
-    ("meta-abstract", "Abstrak (ID)", "abstract_id", "textarea", "Salin abstrak"),
+    (
+        "meta-abstract",
+        "Abstrak (ID)",
+        "",
+        "abstract_id",
+        "textarea",
+        9,
+        "Salin abstrak",
+    ),
 )
 
 
@@ -270,24 +280,49 @@ PAGE = """<!doctype html>
   .sr-only {{ position: absolute; width: 1px; height: 1px; margin: -1px;
               padding: 0; overflow: hidden; clip-path: inset(50%);
               white-space: nowrap; border: 0; }}
-  .meta {{ margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--line); }}
-  .meta summary {{ cursor: pointer; font-weight: 600; }}
-  .meta-hint {{ margin: .5rem 0 0; color: var(--muted); font-size: .92rem; }}
-  .meta-warn {{ margin: .9rem 0 0; padding-left: 2rem; }}
-  .field {{ margin-top: 1rem; }}
-  .field label {{ display: block; margin-bottom: .3rem; font-weight: 600;
-                  font-size: .92rem; }}
-  .field-row {{ display: flex; align-items: flex-start; gap: .5rem; }}
-  .field input, .field textarea {{ flex: 1; width: 100%; min-width: 0;
-                                   padding: .55rem .7rem; border: 1px solid var(--drop-line);
-                                   border-radius: .4rem; background: var(--canvas);
-                                   color: var(--ink); font: inherit; }}
-  .field textarea {{ resize: vertical; }}
-  .copy-btn {{ flex: none; padding: .5rem 1rem; }}
+  .meta {{ margin-top: 1.25rem; border-top-color: var(--line); }}
+  .meta summary {{ display: flex; align-items: center; justify-content: space-between;
+                   gap: .75rem; list-style: none; cursor: pointer;
+                   font-family: var(--font-sans); font-size: 1.05rem; font-weight: 700; }}
+  .meta summary::-webkit-details-marker {{ display: none; }}
+  .meta summary::after {{ content: "▾"; margin-left: auto; color: var(--muted);
+                          font-size: 1rem; transition: transform .15s; }}
+  .meta:not([open]) summary::after {{ transform: rotate(-90deg); }}
+  .meta-title-row {{ display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }}
+  .meta-badge {{ padding: .15rem .55rem; border-radius: 999px;
+                 background: var(--warn-bg); color: var(--warn);
+                 font-size: .8rem; font-weight: 600; }}
+  .meta-notice {{ margin: 1rem 0 0; padding: .75rem 1rem;
+                  border-left: 4px solid var(--warn); background: var(--warn-bg);
+                  color: var(--warn); font-size: .95rem; }}
+  .meta-notice strong {{ display: inline; }}
+  .meta-warn {{ margin: .75rem 0 0; padding: .7rem 1rem .7rem 2rem; font-size: .92rem; }}
+  .meta-warn li + li {{ margin-top: .25rem; }}
+  .field {{ margin-top: 1.15rem; }}
+  .field-head {{ display: flex; align-items: center; justify-content: space-between;
+                 gap: .75rem; margin-bottom: .4rem; }}
+  .field-title {{ display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .5rem; }}
+  .field label {{ font-weight: 600; font-size: .95rem; }}
+  .field-sub {{ color: var(--muted); font-size: .84rem; font-weight: 400; }}
+  .field input, .field textarea {{ display: block; width: 100%; min-width: 0;
+                                   padding: .65rem .8rem; border: 1px solid var(--drop-line);
+                                   border-radius: .45rem; background: var(--canvas);
+                                   color: var(--ink); font: .95rem/1.55 var(--font-sans); }}
+  .field input::placeholder,
+  .field textarea::placeholder {{ color: var(--muted); opacity: 1; }}
+  .field input:focus,
+  .field textarea:focus {{ border-color: var(--keep); }}
+  .field textarea {{ resize: vertical; line-height: 1.65; }}
+  #meta-title {{ line-height: 1.45; }}
+  .copy-btn {{ flex: none; padding: .35rem .85rem; border: 1px solid var(--keep);
+               border-radius: .4rem; background: var(--paper); color: var(--keep);
+               font-size: .88rem; font-weight: 600; line-height: 1.3;
+               transition: background .15s, color .15s; }}
+  .copy-btn:hover {{ background: var(--keep-soft); color: var(--keep-hover); }}
+  .copy-btn.copied {{ background: var(--keep); color: var(--keep-ink); }}
 
   @media (max-width: 30rem) {{
     body {{ padding-top: 1.5rem; }}
-    .field-row {{ flex-direction: column; align-items: stretch; }}
     .sheet {{ padding: 1.15rem; }}
     .seg.middle span {{ display: none; }}
     .rules {{ grid-template-columns: 1fr; gap: .25rem; }}
@@ -295,7 +330,7 @@ PAGE = """<!doctype html>
   }}
   @media (prefers-reduced-motion: reduce) {{
     .spinner {{ animation: none; }}
-    .drop {{ transition: none; }}
+    .drop, .copy-btn, .meta summary::after {{ transition: none; }}
   }}
 </style>
 </head>
@@ -441,15 +476,21 @@ META_SCRIPT = """<script>
       button.addEventListener("click", function () {
         var field = document.getElementById(button.dataset.copy);
         function done() {
+          clearTimeout(button._t);
+          button.classList.add("copied");
           label.textContent = "Tersalin";
           status.textContent = "Tersalin";
-          setTimeout(function () {
+          button._t = setTimeout(function () {
+            button.classList.remove("copied");
             label.textContent = "Salin";
             status.textContent = "";
           }, 1500);
         }
         function legacy() {
           field.select();
+          if (field.setSelectionRange) {
+            field.setSelectionRange(0, field.value.length);
+          }
           if (document.execCommand("copy")) { done(); }
         }
         if (navigator.clipboard && window.isSecureContext) {
@@ -465,33 +506,44 @@ META_SCRIPT = """<script>
 
 def meta_panel(meta):
     fields = []
-    for field_id, label, attr, kind, button_label in META_FIELDS:
+    for field_id, label, sub, attr, kind, rows, button_label in META_FIELDS:
         value = html.escape(getattr(meta, attr), quote=True)
+        placeholder = "Belum terdeteksi. Isi secara manual."
         if kind == "textarea":
             control = (
-                f'<textarea id="{field_id}" rows="10" dir="auto">{value}</textarea>'
+                f'<textarea id="{field_id}" rows="{rows}" dir="auto" '
+                f'placeholder="{placeholder}">{value}</textarea>'
             )
         else:
-            control = f'<input id="{field_id}" type="text" dir="auto" value="{value}">'
+            control = (
+                f'<input id="{field_id}" type="text" dir="auto" '
+                f'value="{value}" placeholder="{placeholder}">'
+            )
+        sub_html = f'<span class="field-sub">{sub}</span>' if sub else ""
         hidden = button_label.removeprefix("Salin")
         fields.append(
-            f'<div class="field"><label for="{field_id}">{label}</label>'
-            f'<div class="field-row">{control}'
+            f'<div class="field"><div class="field-head">'
+            f'<div class="field-title"><label for="{field_id}">{label}</label>{sub_html}</div>'
             f'<button type="button" class="copy-btn" data-copy="{field_id}">'
             f'<span class="copy-label">Salin</span>'
-            f'<span class="sr-only">{hidden}</span></button></div></div>'
+            f'<span class="sr-only">{hidden}</span></button></div>'
+            f"{control}</div>"
         )
 
+    codes = list(dict.fromkeys(meta.warnings))
+    badge = f'<span class="meta-badge">{len(codes)} perlu dicek</span>' if codes else ""
     notes = "".join(
         f"<li>{html.escape(UI_META_NOTES.get(code, UI_META_NOTE_DEFAULT))}</li>"
-        for code in dict.fromkeys(meta.warnings)
+        for code in codes
     )
     warn = f'<ul class="warn meta-warn">{notes}</ul>' if notes else ""
 
     return (
-        '<details class="meta"><summary>Draf metadata untuk DSpace</summary>'
-        '<p class="meta-hint">Periksa dan ubah isi kolom jika perlu. '
-        "Lalu salin ke DSpace.</p>"
+        '<details class="sheet meta" open>'
+        '<summary><span class="meta-title-row">Draf Metadata untuk DSpace'
+        f"{badge}</span></summary>"
+        '<p class="meta-notice"><strong>Hasil pembacaan otomatis tidak 100% akurat.</strong> '
+        "Periksa kembali setiap kolom sebelum Anda menyalinnya ke DSpace.</p>"
         f"{warn}{''.join(fields)}"
         '<span id="copy-status" class="sr-only" aria-live="polite"></span>'
         f"{META_SCRIPT}</details>"
@@ -559,8 +611,8 @@ def result_page(name, total, ranges, guessed, token, blank, meta=None):
         f"<tbody>{''.join(rows)}</tbody></table>"
         f"{check}"
         f'<div class="actions">{actions}</div>'
-        f"{meta_panel(meta) if meta else ''}"
         f"</section>"
+        f"{meta_panel(meta) if meta else ''}"
     )
 
 
