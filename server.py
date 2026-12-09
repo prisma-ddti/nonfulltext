@@ -27,6 +27,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).parent))
+from metadata import extract_metadata  # noqa: E402
 from splitter import find_headings  # noqa: E402
 from splitter import (
     LABELS,
@@ -51,6 +52,46 @@ UI_LABELS = {
 UI_SCANNED_WARNING = (
     "Ada {n} halaman yang mungkin hasil scan (gambar). "
     "Bagian di halaman tersebut tidak terdeteksi."
+)
+
+UI_META_NOTES = {
+    "title_not_found": "Judul tidak ditemukan. Isi judul secara manual.",
+    "cover_scanned_fallback": (
+        "Sampul berupa gambar. Judul dan nama penulis diambil dari halaman lain. "
+        "Periksa keduanya."
+    ),
+    "cover_fallback_mismatch": (
+        "Judul di sampul berbeda dengan judul di halaman lain. Periksa judul."
+    ),
+    "author_not_found": "Nama penulis tidak ditemukan. Isi nama penulis secara manual.",
+    "author_mononym": "Nama penulis hanya satu kata. Periksa urutan namanya.",
+    "author_review_particle": (
+        "Nama penulis memuat kata sambung, misalnya bin, van, atau de. "
+        "Periksa nama belakang dan nama depan."
+    ),
+    "author_review_initial": (
+        "Nama penulis memuat inisial. Periksa nama belakang dan nama depan."
+    ),
+    "abstract_not_found": (
+        "Abstrak Bahasa Indonesia tidak ditemukan. Isi abstrak secara manual."
+    ),
+    "abstract_heading_fallback": (
+        "Abstrak diambil tanpa judul bagian yang jelas. "
+        "Periksa awal dan akhir abstrak."
+    ),
+}
+UI_META_NOTE_DEFAULT = "Periksa kembali draf ini."
+
+META_FIELDS = (
+    ("meta-title", "Judul", "title", "input", "Salin judul"),
+    (
+        "meta-author",
+        "Penulis (Nama belakang, Nama depan)",
+        "author",
+        "input",
+        "Salin penulis",
+    ),
+    ("meta-abstract", "Abstrak (ID)", "abstract_id", "textarea", "Salin abstrak"),
 )
 
 
@@ -227,8 +268,27 @@ PAGE = """<!doctype html>
             background: var(--warn-bg); color: var(--warn); font-size: .95rem; }}
   .check strong {{ display: inline; }}
 
+  .sr-only {{ position: absolute; width: 1px; height: 1px; margin: -1px;
+              padding: 0; overflow: hidden; clip-path: inset(50%);
+              white-space: nowrap; border: 0; }}
+  .meta {{ margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--line); }}
+  .meta summary {{ cursor: pointer; font-weight: 600; }}
+  .meta-hint {{ margin: .5rem 0 0; color: var(--muted); font-size: .92rem; }}
+  .meta-warn {{ margin: .9rem 0 0; padding-left: 2rem; }}
+  .field {{ margin-top: 1rem; }}
+  .field label {{ display: block; margin-bottom: .3rem; font-weight: 600;
+                  font-size: .92rem; }}
+  .field-row {{ display: flex; align-items: flex-start; gap: .5rem; }}
+  .field input, .field textarea {{ flex: 1; width: 100%; min-width: 0;
+                                   padding: .55rem .7rem; border: 1px solid var(--drop-line);
+                                   border-radius: .4rem; background: var(--canvas);
+                                   color: var(--ink); font: inherit; }}
+  .field textarea {{ resize: vertical; }}
+  .copy-btn {{ flex: none; padding: .5rem 1rem; }}
+
   @media (max-width: 30rem) {{
     body {{ padding-top: 1.5rem; }}
+    .field-row {{ flex-direction: column; align-items: stretch; }}
     .sheet {{ padding: 1.15rem; }}
     .seg.middle span {{ display: none; }}
     .rules {{ grid-template-columns: 1fr; gap: .25rem; }}
@@ -374,7 +434,72 @@ def page_map(ranges, total):
     )
 
 
-def result_page(name, total, ranges, guessed, token, blank):
+META_SCRIPT = """<script>
+  (function () {
+    var status = document.getElementById("copy-status");
+    document.querySelectorAll(".copy-btn").forEach(function (button) {
+      var label = button.querySelector(".copy-label");
+      button.addEventListener("click", function () {
+        var field = document.getElementById(button.dataset.copy);
+        function done() {
+          label.textContent = "Tersalin";
+          status.textContent = "Tersalin";
+          setTimeout(function () {
+            label.textContent = "Salin";
+            status.textContent = "";
+          }, 1500);
+        }
+        function legacy() {
+          field.select();
+          if (document.execCommand("copy")) { done(); }
+        }
+        if (navigator.clipboard && window.isSecureContext) {
+          navigator.clipboard.writeText(field.value).then(done, legacy);
+        } else {
+          legacy();
+        }
+      });
+    });
+  })();
+</script>"""
+
+
+def meta_panel(meta):
+    fields = []
+    for field_id, label, attr, kind, button_label in META_FIELDS:
+        value = html.escape(getattr(meta, attr), quote=True)
+        if kind == "textarea":
+            control = (
+                f'<textarea id="{field_id}" rows="10" dir="auto">{value}</textarea>'
+            )
+        else:
+            control = f'<input id="{field_id}" type="text" dir="auto" value="{value}">'
+        hidden = button_label.removeprefix("Salin")
+        fields.append(
+            f'<div class="field"><label for="{field_id}">{label}</label>'
+            f'<div class="field-row">{control}'
+            f'<button type="button" class="copy-btn" data-copy="{field_id}">'
+            f'<span class="copy-label">Salin</span>'
+            f'<span class="sr-only">{hidden}</span></button></div></div>'
+        )
+
+    notes = "".join(
+        f"<li>{html.escape(UI_META_NOTES.get(code, UI_META_NOTE_DEFAULT))}</li>"
+        for code in dict.fromkeys(meta.warnings)
+    )
+    warn = f'<ul class="warn meta-warn">{notes}</ul>' if notes else ""
+
+    return (
+        '<details class="meta"><summary>Draf metadata untuk DSpace</summary>'
+        '<p class="meta-hint">Periksa dan ubah isi kolom jika perlu. '
+        "Lalu salin ke DSpace.</p>"
+        f"{warn}{''.join(fields)}"
+        '<span id="copy-status" class="sr-only" aria-live="polite"></span>'
+        f"{META_SCRIPT}</details>"
+    )
+
+
+def result_page(name, total, ranges, guessed, token, blank, meta=None):
     rows = []
     for key in LABELS:
         label = UI_LABELS[key]
@@ -435,6 +560,7 @@ def result_page(name, total, ranges, guessed, token, blank):
         f"<tbody>{''.join(rows)}</tbody></table>"
         f"{check}"
         f'<div class="actions">{actions}</div>'
+        f"{meta_panel(meta) if meta else ''}"
         f"</section>"
     )
 
@@ -562,7 +688,13 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
 
-        ranges, guessed = propose_ranges(pages, find_headings(pages))
+        headings = find_headings(pages)
+        ranges, guessed = propose_ranges(pages, headings)
+        try:
+            meta = extract_metadata(upload, ranges, headings, total)
+        except Exception as exc:
+            self.log_message("metadata extraction failed: %s", exc)
+            meta = None
         token = None
         if any(ranges.values()):
             out, _ = emit_public_pdf(upload, ranges, total)
@@ -575,7 +707,7 @@ class Handler(BaseHTTPRequestHandler):
                     _, (old, _) = self.results.popitem(last=False)
                     old.unlink(missing_ok=True)
 
-        self.reply(200, result_page(name, total, ranges, guessed, token, blank))
+        self.reply(200, result_page(name, total, ranges, guessed, token, blank, meta))
 
     def log_message(self, format, *args):  # noqa: A002
         sys.stderr.write(f"{self.address_string()} {format % args}\n")
