@@ -10,6 +10,7 @@ or appendices, and prints the detected page ranges. Pass --emit to write
     python3 splitter.py examples/*.pdf
     python3 splitter.py --emit examples/thesis.pdf
     python3 splitter.py --emit --watermark assets/watermark.png examples/thesis.pdf
+    python3 splitter.py --metadata examples/thesis.pdf
     python3 splitter.py --selftest
 
 Requires poppler-utils (pdftotext) and, for --emit, qpdf (or pdfunite).
@@ -719,7 +720,7 @@ def emit_public_pdf(pdf_path, ranges, source_pages, watermark=None):
     return out, spec
 
 
-def report(pdf_path, emit=False, watermark=None):
+def report(pdf_path, emit=False, watermark=None, metadata=False):
     pages = read_pages(pdf_path)
     print(f"\n{pdf_path.name} — {len(pages)} pages")
 
@@ -751,6 +752,18 @@ def report(pdf_path, emit=False, watermark=None):
     if emit and any(ranges.values()):
         out, spec = emit_public_pdf(pdf_path, ranges, len(pages), watermark=watermark)
         print(f"  → {out.name}  ({spec})")
+
+    if metadata:
+        from metadata import extract_metadata
+
+        meta = extract_metadata(pdf_path, ranges, headings, len(pages))
+        print(f"  Title    {meta.title or 'not found'}")
+        print(f"  Author   {meta.author or 'not found'}")
+        print("  Abstract (ID)")
+        for line in (meta.abstract_id or "not found").splitlines():
+            print(f"    {line}" if line else "")
+        if meta.warnings:
+            print("  ! review: " + ", ".join(meta.warnings))
 
     return not missed
 
@@ -1283,12 +1296,15 @@ def main(argv):
         return 0
 
     emit = False
+    metadata = False
     watermark = None
     paths = []
     it = iter(argv)
     for arg in it:
         if arg == "--emit":
             emit = True
+        elif arg == "--metadata":
+            metadata = True
         elif arg == "--watermark":
             try:
                 watermark = next(it)
@@ -1310,7 +1326,7 @@ def main(argv):
     if emit and not (shutil.which("qpdf") or shutil.which("pdfunite")):
         print("--emit requires qpdf, or pdfunite from poppler-utils.")
         return 1
-    clean = sum(report(p, emit, watermark=watermark) for p in paths)
+    clean = sum(report(p, emit, watermark=watermark, metadata=metadata) for p in paths)
     print(f"\n{clean}/{len(paths)} files fully detected")
     return 0
 

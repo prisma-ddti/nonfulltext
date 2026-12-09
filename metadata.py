@@ -805,6 +805,29 @@ def extract_abstract_id(
     return "", ["abstract_not_found"]
 
 
+def front_end_page(ranges: dict[str, list[tuple[int, int]]], total_pages: int) -> int:
+    first = ranges.get("first_chapter")
+    end = min(first[0][0] - 1, 40) if first else min(total_pages, 25)
+    return max(end, 1)
+
+
+def extract_metadata(
+    pdf_path: Path,
+    ranges: dict[str, list[tuple[int, int]]],
+    headings: list[tuple[int, str, int]],
+    total_pages: int,
+) -> MetadataResult:
+    layout_pages = read_front_layout(pdf_path, front_end_page(ranges, total_pages))
+    list_pages = {p for p, k, _ in headings if k == "list"}
+    title, title_warnings = extract_title(layout_pages)
+    author, author_warnings = extract_author(layout_pages)
+    abstract, abstract_warnings = extract_abstract_id(
+        layout_pages, list_pages, title, author
+    )
+    warnings = dict.fromkeys(title_warnings + author_warnings + abstract_warnings)
+    return MetadataResult(title, author, abstract, tuple(warnings))
+
+
 def _fixture_xml(pages) -> str:
     """Build bbox-layout XML from [(width, height, [(x0, y0, x1, y1, text), ...]), ...].
 
@@ -1447,6 +1470,14 @@ def selftest() -> None:
         pages = abstract_pages([[para(100, 100, 400, "KATA PENGANTAR")]])
         assert extract_abstract_id(pages, set()) == ("", ["abstract_not_found"])
 
+    def test_front_end_page():
+        assert front_end_page({"first_chapter": [(55, 60)]}, 200) == 40
+        assert front_end_page({"first_chapter": [(22, 26)]}, 200) == 21
+        assert front_end_page({"first_chapter": [(1, 5)]}, 200) == 1
+        assert front_end_page({"first_chapter": []}, 200) == 25
+        assert front_end_page({"first_chapter": []}, 12) == 12
+
+    test_front_end_page()
     test_abstract_strips_preamble_without_supervisor_label()
     test_abstract_stacked_with_english()
     test_abstract_knuth_plass_paragraphs()
