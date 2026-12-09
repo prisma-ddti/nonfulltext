@@ -5,4 +5,6 @@ examples/*
 !examples/.gitkeep
 assets/*
 !assets/.gitkeep
+docs/superpowers/plans/*
+!docs/superpowers/plans/.gitkeep
 .env
