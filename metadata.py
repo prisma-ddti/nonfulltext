@@ -247,7 +247,8 @@ def _head_matches(page: PageLayout, pattern, count: int) -> bool:
 def _cover_page(layout_pages: list[PageLayout]) -> PageLayout | None:
     for page in layout_pages[:3]:
         if _head_matches(page, NON_COVER_HEAD, 3) or any(
-            STANDALONE_HEAD.fullmatch(l.text.strip()) or LIST_HEADING.fullmatch(l.text.strip())
+            STANDALONE_HEAD.fullmatch(l.text.strip())
+            or LIST_HEADING.fullmatch(l.text.strip())
             for l in page.lines[:3]
         ):
             continue
@@ -319,6 +320,256 @@ def extract_title(layout_pages: list[PageLayout]) -> tuple[str, list[str]]:
             if max(_recall(title, p) for p in sources) < 0.70:
                 warnings.append("cover_fallback_mismatch")
     return title, warnings
+
+
+NAME_LABEL = re.compile(
+    r"^\s*(?:Nama|Penulis|Oleh|Disusun\s+Oleh|By)\s*:\s*", re.IGNORECASE
+)
+FIELD_LABEL = re.compile(
+    r"\s+(?:Dosen\s+Pembimbing|Pembimbing|NIM|NPM|NRP|No\.?\s*Pokok|Program\s+Studi"
+    r"|Prodi|Jurusan|Fakultas|Mulai|Tanggal)\b.*$",
+    re.IGNORECASE,
+)
+DIGIT_RUN = re.compile(r"\d[\d .-]*\d")
+NAME_PREFIX = re.compile(
+    r"^(?:Dr\.\s*\(H\.C\.\)|(?:Prof|Drs|Dra|Dr|Ir|drg|drh|dr|Apt|Ns|Bd|Hj|H|KH|K\.H"
+    r"|Ust|Pdt|Rm)\.|Ustadzah?\b)\s*",
+    re.IGNORECASE,
+)
+SEGMENT = r"[A-Z][A-Za-z]{0,3}\."
+IPM_TAIL = re.compile(r"(?:,\s*|\s+)\(?(?:IPM|ASEAN\s+Eng\.?)\)?$")
+DOTTED_TAIL = re.compile(
+    rf"(?:,\s*(?:{SEGMENT}){{2,}}|\s+(?:S|M|Ph|Dr)[A-Za-z]{{0,3}}\.(?:{SEGMENT})+)$"
+)
+LONG_TAIL = re.compile(
+    r"(?:,\s*|\s+)(?:SKOM|SPDI|MPDI|MKES|SKEP|SPSI|SHUM|MHUM|MSOS|MSI|SSI|MKN)$"
+)
+SHORT_TAIL = re.compile(r"(?:,\s*|\s+)(?:ST|SE|SH|MT|MM|MA|MS|MH|AK|CA|GR)$")
+APOSTROPHE_CAP = re.compile(r"([A-Za-z]{2,}['\u2019])([A-Z])")
+SURNAME_PREFIXES = (
+    "al",
+    "el",
+    "as",
+    "ash",
+    "asy",
+    "az",
+    "ar",
+    "an",
+    "ad",
+    "abdul",
+    "abdur",
+)
+NIM_LINE = re.compile(r"(?:(?:NIM|NPM|NRP)\b\s*[:.]?\s*)?\d[\d .-]*\d", re.IGNORECASE)
+LABEL_LINE = re.compile(
+    r"(?:NIM|NPM|NRP|Dosen|Pembimbing|Program\s+Studi|Prodi|Jurusan)\b", re.IGNORECASE
+)
+NAME_FIELD = re.compile(r"Nama(?:\s+(?:Lengkap|Mahasiswa))?\s*:\s*\S", re.IGNORECASE)
+IDENTITY_HEAD = re.compile(
+    r"(?:LEMBAR|HALAMAN|SURAT)?\s*(?:PERNYATAAN|BIODATA|(?:DAFTAR\s+)?RIWAYAT\s+HIDUP)",
+    re.IGNORECASE,
+)
+APPROVAL_STOP = re.compile(
+    r"Telah\s+diperi|disetujui|disahkan|Menyetujui|Pembimbing", re.IGNORECASE
+)
+PREAMBLE = re.compile(r"([^,\d]+?)\s*,\s*\d[\d .-]{6,}\d")
+
+
+def _smart_title(name: str) -> str:
+    def word(token: str) -> str:
+        if re.fullmatch(r"(?:[A-Z]\.?)+", token) and ("." in token or len(token) == 1):
+            return token
+        return re.sub(r"[A-Za-z]+", lambda m: m.group().capitalize(), token)
+
+    return " ".join(word(t) for t in name.split())
+
+
+def _strip_degree(text: str) -> str:
+    for pattern in (IPM_TAIL, DOTTED_TAIL, LONG_TAIL, SHORT_TAIL):
+        m = pattern.search(text)
+        if not m:
+            continue
+        head = text[: m.start()]
+        if not head.strip(" ,"):
+            continue
+        if (
+            pattern is SHORT_TAIL
+            and "," not in m.group()
+            and not any(c.islower() for c in head)
+        ):
+            continue
+        return head
+    return text
+
+
+def clean_author_name(raw: str) -> str:
+    text = NAME_LABEL.sub("", " ".join(raw.split()))
+    text = FIELD_LABEL.sub("", text)
+    text = DIGIT_RUN.sub(
+        lambda m: " " if sum(c.isdigit() for c in m.group()) >= 8 else m.group(), text
+    )
+    text = re.sub(r"\(\s*\)", " ", text)
+    text = " ".join(re.sub(r"\s+\.", ".", text).split())
+    while True:
+        m = NAME_PREFIX.match(text)
+        if not (m and text[m.end() :].strip()):
+            break
+        text = text[m.end() :]
+    while True:
+        shorter = _strip_degree(text.rstrip(" ,;:/(-["))
+        if shorter == text:
+            break
+        text = shorter
+    return text.rstrip(" ,.;:-/")
+
+
+def format_author_dspace(full_name: str) -> tuple[str, list[str]]:
+    name = " ".join(full_name.split())
+    if name.isupper():
+        name = _smart_title(name)
+    name = APOSTROPHE_CAP.sub(lambda m: m.group(1) + m.group(2).lower(), name)
+    if "," in name:
+        return name, []
+    tokens = name.split()
+    if not tokens:
+        return "", []
+    if len(tokens) == 1:
+        return tokens[0], ["author_mononym"]
+    if len(tokens) >= 3 and tokens[-2].lower() in SURNAME_PREFIXES:
+        return f"{tokens[-2]} {tokens[-1]}, {' '.join(tokens[:-2])}", []
+    warnings = []
+    if any(t.lower() in ("bin", "binti", "bt") for t in tokens):
+        warnings.append("author_review_particle")
+    if len(re.sub(r"\W", "", tokens[-1])) == 1:
+        warnings.append("author_review_initial")
+    return f"{tokens[-1]}, {' '.join(tokens[:-1])}", warnings
+
+
+def _is_nim_line(text: str) -> bool:
+    m = NIM_LINE.fullmatch(text.strip())
+    return bool(m) and sum(c.isdigit() for c in m.group()) >= 8
+
+
+def _not_name(text: str) -> bool:
+    return bool(
+        _is_nim_line(text)
+        or LABEL_LINE.match(text)
+        or INSTITUTION_LINE.match(text)
+        or SUBMISSION.match(text)
+        or DOC_TYPE.fullmatch(text)
+    )
+
+
+def _cover_candidate(cover: PageLayout) -> str:
+    lines = cover.lines
+    start = next(
+        (i for i, l in enumerate(lines) if AUTHOR_ANCHOR.match(l.text.strip())), None
+    )
+    if start is not None:
+        text = lines[start].text.strip()
+        inline = text[AUTHOR_ANCHOR.match(text).end() :].lstrip(" :.-")
+        picked, prev = ([inline] if inline else []), lines[start]
+        for line in lines[start + 1 :]:
+            text = line.text.strip()
+            if _not_name(text):
+                break
+            if picked and line.y0 - prev.y1 > 2.5 * (prev.y1 - prev.y0):
+                break
+            picked.append(text)
+            prev = line
+            if len(picked) == 2:
+                break
+        return " ".join(picked)
+    for i, line in enumerate(lines):
+        centered = abs((line.x0 + line.x1) / 2 - cover.width / 2) < 0.1 * cover.width
+        if (
+            _is_nim_line(line.text)
+            and centered
+            and 0.45 * cover.height <= line.y0
+            and line.y1 <= 0.85 * cover.height
+        ):
+            picked, prev = [], line
+            for above in reversed(lines[:i]):
+                text = above.text.strip()
+                if _not_name(text) or prev.y0 - above.y1 > 2.5 * (above.y1 - above.y0):
+                    break
+                picked.insert(0, text)
+                prev = above
+                if len(picked) == 2:
+                    break
+            return " ".join(picked)
+    return ""
+
+
+def _secondary_candidates(
+    layout_pages: list[PageLayout], cover: PageLayout | None
+) -> list[str]:
+    out = []
+    for page in layout_pages:
+        if cover and page.number == cover.number:
+            continue
+        lines = page.lines
+        if _head_matches(page, IDENTITY_HEAD, 3):
+            out.extend(
+                next(
+                    (
+                        [l.text.strip()]
+                        for l in lines
+                        if l.y0 < 0.6 * page.height and NAME_FIELD.match(l.text.strip())
+                    ),
+                    [],
+                )
+            )
+        heading = next(
+            (i for i, l in enumerate(lines[:5]) if SUMMARY_HEAD.match(l.text.strip())),
+            None,
+        )
+        if heading is not None:
+            joined = " ".join(l.text.strip() for l in lines[heading + 1 : heading + 3])
+            m = PREAMBLE.match(joined)
+            if m:
+                out.append(m.group(1))
+        if _head_matches(page, APPROVAL_HEAD, 3):
+            stop = next(
+                (
+                    i
+                    for i, l in enumerate(lines)
+                    if i > 0 and APPROVAL_STOP.search(l.text)
+                ),
+                len(lines),
+            )
+            above = [l.text.strip() for l in lines[:stop]]
+            named = next((t for t in above if NAME_FIELD.match(t)), None)
+            if named:
+                out.append(named)
+            else:
+                out.extend(
+                    above[i - 1]
+                    for i, t in enumerate(above)
+                    if i > 0 and _is_nim_line(t)
+                )
+    return out
+
+
+def _name_key(name: str) -> list[str]:
+    return [re.sub(r"['\u2019]", "", t).lower() for t in name.split()]
+
+
+def extract_author(layout_pages: list[PageLayout]) -> tuple[str, list[str]]:
+    cover = _cover_page(layout_pages)
+    primary = clean_author_name(_cover_candidate(cover)) if cover else ""
+    secondary = [
+        c
+        for c in map(clean_author_name, _secondary_candidates(layout_pages, cover))
+        if c
+    ]
+    mixed = [c for c in secondary if not c.isupper()]
+    base = primary or next(iter(mixed or secondary), "")
+    if not base:
+        return "", ["author_not_found"]
+    if base.isupper() or APOSTROPHE_CAP.search(base):
+        key = _name_key(base)
+        base = next((c for c in mixed if _name_key(c) == key), base)
+    return format_author_dspace(base)
 
 
 def _fixture_xml(pages) -> str:
@@ -559,8 +810,149 @@ def selftest() -> None:
         assert extract_title(pages) == ("", ["title_not_found"])
 
     def test_join_soft_hyphen():
-        assert join_wrapped_lines(["peng" + SOFT_HYPHEN, "airan  baru"]) == "pengairan baru"
+        assert (
+            join_wrapped_lines(["peng" + SOFT_HYPHEN, "airan  baru"])
+            == "pengairan baru"
+        )
 
+    def test_author_cover_cross_checked():
+        pages = cover_pages(
+            [
+                [
+                    row(100, "JUDUL CONTOH PENELITIAN"),
+                    row(400, "SKRIPSI"),
+                    row(480, "DISUSUN OLEH:"),
+                    row(520, "RINA AYU KARTIKA SARI"),
+                    row(545, "22101051099"),
+                    row(700, "UNIVERSITAS ISLAM MALANG"),
+                ],
+                [
+                    row(100, "RINGKASAN"),
+                    row(
+                        130,
+                        "Rina Ayu Kartika Sari, 22.101.051.099, Program Studi Teknik Sipil.",
+                    ),
+                ],
+            ]
+        )
+        assert extract_author(pages) == ("Sari, Rina Ayu Kartika", []), extract_author(
+            pages
+        )
+
+    def test_author_adopts_secondary_spelling():
+        pages = cover_pages(
+            [
+                [
+                    row(400, "SKRIPSI"),
+                    row(480, "DISUSUN OLEH:"),
+                    row(520, "AHMAD NURI SAPUTRA"),
+                    row(545, "22101051099"),
+                    row(700, "UNIVERSITAS ISLAM MALANG"),
+                ],
+                [
+                    row(100, "SURAT PERNYATAAN"),
+                    row(200, "Nama : Ahmad Nur\u2019I Saputra"),
+                ],
+            ]
+        )
+        expected = ("Saputra, Ahmad Nur\u2019i", [])
+        assert extract_author(pages) == expected, extract_author(pages)
+
+    def test_author_centered_nim_fallback():
+        pages = cover_pages(
+            [
+                [
+                    row(100, "JUDUL CONTOH PENELITIAN"),
+                    row(330, "Diajukan sebagai syarat tugas akhir"),
+                    row(400, "SKRIPSI"),
+                    row(500, "Budi Santoso"),
+                    row(525, "NIM. 22101051099"),
+                    row(700, "UNIVERSITAS ISLAM MALANG"),
+                ]
+            ]
+        )
+        assert extract_author(pages) == ("Santoso, Budi", []), extract_author(pages)
+
+    def test_author_identity_page_ignores_supervisor():
+        pages = cover_pages(
+            [
+                [],
+                [
+                    row(100, "SURAT PERNYATAAN"),
+                    row(
+                        200,
+                        "Nama : Fajar Rizki Hamdani Dosen Pembimbing I : Dr. Ani Wulandari, S.T., M.T.",
+                    ),
+                ],
+            ]
+        )
+        assert extract_author(pages) == ("Hamdani, Fajar Rizki", []), extract_author(
+            pages
+        )
+
+    def test_author_approval_page_stops_at_typo():
+        pages = cover_pages(
+            [
+                [],
+                [
+                    row(100, "LEMBAR PERSETUJUAN"),
+                    row(150, "Siti Aminah"),
+                    row(175, "NIM : 22101051099"),
+                    row(250, "Telah diperika oleh:"),
+                    row(300, "Pembimbing I"),
+                    row(325, "Nama : Dr. Ani Wulandari, M.T."),
+                ],
+            ]
+        )
+        assert extract_author(pages) == ("Aminah, Siti", []), extract_author(pages)
+
+    def test_author_not_found():
+        assert extract_author(cover_pages([[], [], []])) == ("", ["author_not_found"])
+
+    def test_clean_author_name():
+        cases = {
+            "Prof. Dr . Ir . Hj. Siti Aminah, S.Pd.I., M.Pd., (IPM)": "Siti Aminah",
+            "M. Rizki Pratama, S.Tr.Kom., 221 0105 1 099 Program Studi Teknik Sipil": "M. Rizki Pratama",
+            "apt. Dewi Lestari, S.Farm.": "Dewi Lestari",
+            "BUDI SANTOSO SKOM": "BUDI SANTOSO",
+            "CHEN MA": "CHEN MA",
+            "Budi Santoso, S.T.": "Budi Santoso",
+            "Budi Santoso ST": "Budi Santoso",
+            "BUDI SANTOSO, ST": "BUDI SANTOSO",
+            "Nama : Fajar Rizki Hamdani Dosen Pembimbing I : Dr. Ani": "Fajar Rizki Hamdani",
+        }
+        for raw, expected in cases.items():
+            assert clean_author_name(raw) == expected, (raw, clean_author_name(raw))
+
+    def test_format_author_dspace():
+        cases = {
+            "John O\u2019Connor": ("O\u2019Connor, John", []),
+            "Ahmad Nur\u2019I Saputra": ("Saputra, Ahmad Nur\u2019i", []),
+            "BUDI SANTOSO": ("Santoso, Budi", []),
+            "CHEN MA": ("Ma, Chen", []),
+            "M. RIZKI PRATAMA": ("Pratama, M. Rizki", []),
+            "Supriyadi": ("Supriyadi", ["author_mononym"]),
+            "Ahmad Al-Mansur": ("Al-Mansur, Ahmad", []),
+            "Muhammad As Shiddiq": ("As Shiddiq, Muhammad", []),
+            "Rizki Abdul Rahman": ("Abdul Rahman, Rizki", []),
+            "Ahmad bin Ali": ("Ali, Ahmad bin", ["author_review_particle"]),
+            "Santoso, Budi": ("Santoso, Budi", []),
+            "Budi S.": ("S., Budi", ["author_review_initial"]),
+        }
+        for raw, expected in cases.items():
+            assert format_author_dspace(raw) == expected, (
+                raw,
+                format_author_dspace(raw),
+            )
+
+    test_author_cover_cross_checked()
+    test_author_adopts_secondary_spelling()
+    test_author_centered_nim_fallback()
+    test_author_identity_page_ignores_supervisor()
+    test_author_approval_page_stops_at_typo()
+    test_author_not_found()
+    test_clean_author_name()
+    test_format_author_dspace()
     test_join_soft_hyphen()
     test_title_standard_cover()
     test_title_keeps_institution_phrase()
