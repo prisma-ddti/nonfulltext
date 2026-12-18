@@ -677,6 +677,17 @@ def apply_watermark(pdf_path, watermark_path):
             shutil.move(str(stamped), str(pdf_path))
 
 
+def emit_fulltext_pdf(pdf_path, watermark_path):
+    """Write `<stem>_FULLTEXT_WATERMARK.pdf`: every page of pdf_path with the watermark.
+
+    The Info dictionary stays as uploaded, because write_metadata marks a file public.
+    """
+    out = pdf_path.with_name(pdf_path.stem + "_FULLTEXT_WATERMARK.pdf")
+    shutil.copyfile(pdf_path, out)
+    apply_watermark(out, watermark_path)
+    return out
+
+
 def emit_public_pdf(pdf_path, ranges, source_pages, watermark=None):
     """Write one PDF that holds all public sections in document order.
 

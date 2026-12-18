@@ -19,6 +19,8 @@ A detection miss that shifts which chapter counts as "last" publishes the discus
 5. `apply_watermark`: overlay `assets/watermark.png` (disabled by default; controlled by `NONFULLTEXT_WATERMARK` and `NONFULLTEXT_WATERMARK_PATH`) onto every public page scaled to its `MediaBox` (qpdf only).
 6. `write_metadata`: set the PDF Info dictionary and drop XMP (qpdf only).
 
+In the web UI only, when `resolve_watermark()` returns a path, `emit_fulltext_pdf` copies the upload to `<stem>_FULLTEXT_WATERMARK.pdf` and applies the same watermark; it never calls `write_metadata`, because that marks a file as the public version.
+
 `metadata.py` runs beside the pipeline, never inside it.
 `extract_metadata(pdf, ranges, headings, total)` returns a `MetadataResult` with a draft title, author (`Last, First`), Indonesian abstract, and review warning codes.
 It feeds only the `--metadata` CLI output and the web UI draft panel, and it must not change detection, the page ranges, or the `/Title` and `/Author` of the public file.

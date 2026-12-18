@@ -97,7 +97,7 @@ If extraction fails, the panel does not appear and the public PDF is still produ
 The web server has no authentication.
 Use it only on a trusted library LAN or intranet.
 The server accepts uploads of 150 MB or less.
-It keeps the 40 most recent output files and deletes older files automatically.
+It keeps at most the 40 most recent output files, up to 256 MiB in total, and deletes older files automatically.
 
 ### Docker
 
@@ -127,6 +127,8 @@ Watermarking is disabled by default.
 When `qpdf` is installed, enable it with `NONFULLTEXT_WATERMARK=true` (overlaying `assets/watermark.png` or `NONFULLTEXT_WATERMARK_PATH` onto every page of the public PDF, scaled to each page's dimensions) or per run with `--watermark <path>` in `splitter.py`.
 `assets/watermark.png` is ignored by Git so each institution can place its own watermark there, and `docker-compose.yaml` mounts `./assets` into `/app/assets` read-only.
 To use a custom `.png` or `.pdf` watermark with `NONFULLTEXT_WATERMARK=true`, set `NONFULLTEXT_WATERMARK_PATH` in the environment.
+When the watermark is on, the web UI also offers `<stem>_FULLTEXT_WATERMARK.pdf`, which holds every page of the uploaded PDF with the same watermark.
+That file keeps the metadata of the uploaded PDF, and staff must never upload it as the public file.
 
 ## Limitations
 

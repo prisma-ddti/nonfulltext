@@ -16,6 +16,7 @@ import argparse
 import html
 import http.client
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -33,16 +34,22 @@ from metadata import extract_metadata  # noqa: E402
 from splitter import find_headings  # noqa: E402
 from splitter import (
     LABELS,
+    WATERMARK_ENV,
+    WATERMARK_PATH_ENV,
+    emit_fulltext_pdf,
     emit_public_pdf,
     preload_watermark,
     propose_ranges,
+    read_objects,
     read_pages,
     resolve_watermark,
+    run_qpdf,
     scanned_pages,
 )
 
 MAX_UPLOAD = 150 * 1024 * 1024
 KEEP_RESULTS = 40
+KEEP_BYTES = 256 * 1024 * 1024
 
 UI_LABELS = {
     "front_matter": "Halaman Awal",
@@ -174,10 +181,11 @@ PAGE = """<!doctype html>
   body {{ margin: 0; padding: 2.25rem 1.25rem 3rem; background: var(--canvas);
           color: var(--ink); font: 1rem/1.5 var(--font-sans); }}
   main {{ max-width: 38rem; margin: 0 auto; }}
-  h1, h2 {{ font-family: var(--font-sans); font-weight: 700; line-height: 1.25;
-            letter-spacing: -.015em; }}
+  h1, h2, h3 {{ font-family: var(--font-sans); font-weight: 700; line-height: 1.25;
+                letter-spacing: -.015em; }}
   h1 {{ font-size: 1.65rem; margin: 0 0 .25rem; }}
   h2 {{ font-size: 1.25rem; margin: 0 0 .25rem; overflow-wrap: anywhere; }}
+  h3 {{ font-size: 1.05rem; margin: 0 0 .25rem; }}
   .lede {{ margin: 0 0 1.25rem; color: var(--muted); }}
   a {{ color: inherit; text-underline-offset: .2em; }}
   :focus-visible {{ outline: 3px solid var(--keep); outline-offset: 3px; }}
@@ -244,6 +252,8 @@ PAGE = """<!doctype html>
             background: var(--err-bg); color: var(--err); font-weight: 600; }}
   .warn {{ margin: .9rem 0; padding: .75rem 1rem; border-left: 4px solid var(--warn);
            background: var(--warn-bg); color: var(--warn); font-size: .95rem; }}
+
+  .fulltext {{ margin-top: 1.5rem; padding-top: 1.25rem; border-top: 1px solid var(--line); }}
 
   .summary {{ margin: 0 0 1.15rem; color: var(--muted); }}
   .summary strong {{ color: var(--ink); }}
@@ -554,7 +564,37 @@ def meta_panel(meta):
     )
 
 
-def result_page(name, total, ranges, guessed, token, blank, meta=None):
+def fulltext_panel(token, file_name):
+    tail = quote(file_name, safe="")
+    return (
+        '<div class="fulltext">'
+        "<h3>PDF Fulltext dengan Watermark</h3>"
+        '<p class="warn">PDF ini berisi semua halaman. '
+        "Jangan unggah PDF ini sebagai PDF publik.</p>"
+        '<div class="actions">'
+        f'<a class="btn alt" href="/view/{token}/{tail}" target="_blank" rel="noopener">'
+        'Lihat PDF Fulltext<span class="sr-only"> (tab baru)</span></a>'
+        f'<a class="btn alt" href="/download/{token}/{tail}">Unduh PDF Fulltext</a>'
+        "</div></div>"
+    )
+
+
+def trim_results(results, fresh):
+    """Pop the oldest entries past KEEP_RESULTS or KEEP_BYTES, sparing the `fresh` newest.
+
+    Return the popped paths so the caller can delete the files.
+    """
+    popped = []
+    while len(results) > fresh and (
+        len(results) > KEEP_RESULTS
+        or sum(entry["size"] for entry in results.values()) > KEEP_BYTES
+    ):
+        _, old = results.popitem(last=False)
+        popped.append(old["path"])
+    return popped
+
+
+def result_page(name, total, ranges, guessed, token, blank, meta=None, full_token=None):
     rows = []
     for key in LABELS:
         label = UI_LABELS[key]
@@ -619,6 +659,7 @@ def result_page(name, total, ranges, guessed, token, blank, meta=None):
         f"<tbody>{''.join(rows)}</tbody></table>"
         f"{check}"
         f'<div class="actions">{actions}</div>'
+        f"{fulltext_panel(full_token, f'{Path(name).stem}_FULLTEXT_WATERMARK.pdf') if full_token else ''}"
         f"</section>"
         f"{meta_panel(meta) if meta else ''}"
     )
@@ -715,6 +756,7 @@ class Handler(BaseHTTPRequestHandler):
 
         upload = self.workdir / f"{uuid.uuid4().hex}.pdf"
         upload.write_bytes(blob)
+        del blob
         try:
             self.run_detection(name, upload)
         except Exception as exc:
@@ -728,6 +770,9 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             upload.unlink(missing_ok=True)
             upload.with_name(upload.stem + "_NONFULLTEXT.pdf").unlink(missing_ok=True)
+            upload.with_name(upload.stem + "_FULLTEXT_WATERMARK.pdf").unlink(
+                missing_ok=True
+            )
 
     def read_upload(self, length):
         ctype = self.headers.get("Content-Type", "")
@@ -742,41 +787,58 @@ class Handler(BaseHTTPRequestHandler):
                 return filename, payload
         return None, None
 
+    def keep_results(self, outputs):
+        tokens, popped = [], []
+        with self.results_lock:
+            for path, name, extra in outputs:
+                keep = self.workdir / f"{uuid.uuid4().hex}.pdf"
+                path.replace(keep)
+                self.results[keep.stem] = {
+                    "path": keep,
+                    "name": name,
+                    "size": keep.stat().st_size,
+                    **extra,
+                }
+                tokens.append(keep.stem)
+            popped = trim_results(self.results, len(outputs))
+        for old in popped:
+            old.unlink(missing_ok=True)
+        return tokens
+
     def run_detection(self, name, upload):
         pages = read_pages(upload)
         total = len(pages)
         blank = scanned_pages(pages)
+        wm = resolve_watermark()
+        stem = Path(name).stem
+        outputs = []
 
         if sum(len(p.strip()) for p in pages) == 0:
-            self.reply(
-                200,
-                result_page(name, total, {k: [] for k in LABELS}, set(), None, total),
+            ranges, guessed, meta, blank = {k: [] for k in LABELS}, set(), None, total
+        else:
+            headings = find_headings(pages)
+            ranges, guessed = propose_ranges(pages, headings)
+            try:
+                meta = extract_metadata(upload, ranges, headings, total)
+            except Exception as exc:
+                self.log_message("metadata extraction failed: %s", exc)
+                meta = None
+            if any(ranges.values()):
+                out, _ = emit_public_pdf(upload, ranges, total, wm)
+                outputs.append((out, f"{stem}_NONFULLTEXT.pdf", {}))
+
+        if wm:
+            outputs.append(
+                (emit_fulltext_pdf(upload, wm), f"{stem}_FULLTEXT_WATERMARK.pdf", {})
             )
-            return
+        tokens = self.keep_results(outputs)
+        token = tokens[0] if any(ranges.values()) else None
+        full_token = tokens[-1] if wm else None
 
-        headings = find_headings(pages)
-        ranges, guessed = propose_ranges(pages, headings)
-        try:
-            meta = extract_metadata(upload, ranges, headings, total)
-        except Exception as exc:
-            self.log_message("metadata extraction failed: %s", exc)
-            meta = None
-        token = None
-        if any(ranges.values()):
-            out, _ = emit_public_pdf(upload, ranges, total)
-            keep = self.workdir / f"{uuid.uuid4().hex}.pdf"
-            out.replace(keep)
-            token = keep.stem
-            with self.results_lock:
-                self.results[token] = {
-                    "path": keep,
-                    "name": f"{Path(name).stem}_NONFULLTEXT.pdf",
-                }
-                while len(self.results) > KEEP_RESULTS:
-                    _, old = self.results.popitem(last=False)
-                    old["path"].unlink(missing_ok=True)
-
-        self.reply(200, result_page(name, total, ranges, guessed, token, blank, meta))
+        self.reply(
+            200,
+            result_page(name, total, ranges, guessed, token, blank, meta, full_token),
+        )
 
     def log_message(self, format, *args):  # noqa: A002
         sys.stderr.write(f"{self.address_string()} {format % args}\n")
@@ -807,11 +869,79 @@ def selftest():
             conn.close()
             return resp.status, resp, body
 
+        def make_test_pdf(widths):
+            objects = [b"<< /Type /Catalog /Pages 2 0 R >>"]
+            kids = " ".join(f"{3 + 2 * i} 0 R" for i in range(len(widths)))
+            objects.append(
+                f"<< /Type /Pages /Kids [{kids}] /Count {len(widths)} >>".encode()
+            )
+            content = b"0 0 m 10 10 l S\n"
+            for i, width in enumerate(widths):
+                objects.append(
+                    (
+                        f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} 842] "
+                        f"/Resources << >> /Contents {4 + 2 * i} 0 R >>"
+                    ).encode()
+                )
+                objects.append(
+                    f"<< /Length {len(content)} >>\nstream\n".encode()
+                    + content
+                    + b"endstream"
+                )
+            buf = bytearray(b"%PDF-1.4\n")
+            offsets = []
+            for num, body in enumerate(objects, start=1):
+                offsets.append(len(buf))
+                buf.extend(f"{num} 0 obj\n".encode() + body + b"\nendobj\n")
+            xref_pos = len(buf)
+            buf.extend(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode())
+            for offset in offsets:
+                buf.extend(f"{offset:010d} 00000 n \n".encode())
+            buf.extend(
+                (
+                    f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
+                    f"startxref\n{xref_pos}\n%%EOF\n"
+                ).encode()
+            )
+            return bytes(buf)
+
+        def post_pdf(file_name, data):
+            boundary = uuid.uuid4().hex
+            body = (
+                (
+                    f"--{boundary}\r\n"
+                    f'Content-Disposition: form-data; name="file"; filename="{file_name}"\r\n'
+                    "Content-Type: application/pdf\r\n\r\n"
+                ).encode()
+                + data
+                + f"\r\n--{boundary}--\r\n".encode()
+            )
+            conn = http.client.HTTPConnection(
+                "127.0.0.1", server.server_address[1], timeout=120
+            )
+            conn.request(
+                "POST",
+                "/inspect",
+                body,
+                {"Content-Type": f"multipart/form-data; boundary={boundary}"},
+            )
+            resp = conn.getresponse()
+            page = resp.read().decode()
+            conn.close()
+            return resp.status, page
+
+        def info_of(path):
+            trailer = read_objects(path, "trailer")[1]["trailer"]["value"]
+            ref = trailer.get("/Info")
+            if not ref:
+                return {}
+            return read_objects(path, ref)[1][f"obj:{ref}"]["value"]
+
         stored = tmp / "stored.pdf"
         stored.write_bytes(b"%PDF-1.4\n%selftest\n")
         file_name = 'Skripsi "Ahmad" ب_NONFULLTEXT.pdf'
         token = "a" * 32
-        Handler.results[token] = {"path": stored, "name": file_name}
+        Handler.results[token] = {"path": stored, "name": file_name, "size": 0}
         tail = quote(file_name, safe="")
 
         status, resp, body = get(f"/view/{token}/{tail}")
@@ -840,6 +970,58 @@ def selftest():
         stored.unlink()
         status, _, _ = get(f"/download/{token}/{tail}")
         assert status == 404, status
+
+        def entries(sizes):
+            return OrderedDict(
+                (f"t{i}", {"path": Path(f"p{i}"), "name": "x.pdf", "size": size})
+                for i, size in enumerate(sizes)
+            )
+
+        results = entries([KEEP_BYTES // 2] * 3)
+        assert trim_results(results, 1) == [Path("p0")] and list(results) == [
+            "t1",
+            "t2",
+        ]
+        results = entries([1, KEEP_BYTES * 2])
+        assert trim_results(results, 1) == [Path("p0")] and list(results) == ["t1"]
+        results = entries([1] * (KEEP_RESULTS + 1))
+        assert trim_results(results, 2) == [Path("p0")]
+
+        if shutil.which("qpdf") and shutil.which("pdftotext"):
+            blank = make_test_pdf([595, 595, 595])
+            watermark = tmp / "wm.pdf"
+            watermark.write_bytes(make_test_pdf([595]))
+            saved = {
+                key: os.environ.get(key) for key in (WATERMARK_ENV, WATERMARK_PATH_ENV)
+            }
+            try:
+                os.environ[WATERMARK_ENV] = "true"
+                os.environ[WATERMARK_PATH_ENV] = str(watermark)
+                status, page = post_pdf("Skripsi A.pdf", blank)
+                assert status == 200, status
+                assert "Jangan unggah PDF ini sebagai PDF publik." in page
+                assert "Unduh PDF Publik" not in page
+                link = re.search(
+                    r"/view/[0-9a-f]{32}/Skripsi%20A_FULLTEXT_WATERMARK\.pdf", page
+                )
+                assert link, page
+                status, _, body = get(link.group(0))
+                full = tmp / "full.pdf"
+                full.write_bytes(body)
+                assert status == 200, status
+                assert run_qpdf("--show-npages", str(full)).strip() == "3"
+                assert b"/XObject" in body and b"/XObject" not in blank
+                assert "/NonFulltextPages" not in info_of(full)
+
+                os.environ.pop(WATERMARK_ENV)
+                status, page = post_pdf("Skripsi B.pdf", blank)
+                assert status == 200 and "PDF Fulltext" not in page
+            finally:
+                for key, value in saved.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
 
         server.shutdown()
         server.server_close()
