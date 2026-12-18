@@ -257,14 +257,34 @@ PAGE = """<!doctype html>
   .warn {{ margin: .9rem 0; padding: .75rem 1rem; border-left: 4px solid var(--warn);
            background: var(--warn-bg); color: var(--warn); font-size: .95rem; }}
 
-  .pick {{ margin-top: 1.25rem; }}
-  .pick fieldset {{ display: flex; flex-wrap: wrap; gap: .4rem .9rem;
-                    margin: 1rem 0 0; padding: 0; border: 0; }}
-  .pick legend {{ padding: 0; margin-bottom: .4rem; font-weight: 600; font-size: .95rem; }}
-  .pick-page {{ display: inline-flex; align-items: center; gap: .3rem; width: 3.5rem;
-                font-variant-numeric: tabular-nums; cursor: pointer; }}
+  .pick {{ margin-top: 1.5rem; padding-top: 1.25rem; border-top: 1px solid var(--line); }}
+  .pick fieldset {{ min-width: 0; margin: 1.15rem 0 0; padding: 0; border: 0; }}
+  .pick legend {{ padding: 0; margin-bottom: .5rem; font-weight: 600; font-size: .95rem; }}
+  .pick-range {{ margin-left: .45rem; color: var(--muted); font-size: .84rem;
+                 font-weight: 400; font-variant-numeric: tabular-nums; }}
+  .pick-pages {{ display: flex; flex-wrap: wrap; gap: .5rem .45rem; }}
+  .pick-page {{ position: relative; display: block; cursor: pointer; }}
+  .pick-page input {{ position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; }}
+  .pick-sheet {{ display: flex; align-items: center; justify-content: center;
+                 width: 2.3rem; height: 3.25rem; border-radius: 2px;
+                 background: linear-gradient(45deg, var(--hatch) 50%, var(--paper) 50%)
+                             top right / .75rem .75rem no-repeat,
+                             var(--hatch-bg) repeating-linear-gradient(
+                               135deg, var(--hatch) 0 2px, transparent 2px 7px);
+                 color: var(--muted); font-size: .88rem; font-weight: 600;
+                 font-variant-numeric: tabular-nums; text-decoration: line-through; }}
+  .pick-num {{ padding: 0 .2rem; border-radius: 2px; background: var(--paper); }}
+  .pick-page input:checked + .pick-sheet {{
+    background: linear-gradient(45deg, var(--keep-hover) 50%, var(--paper) 50%)
+                top right / .75rem .75rem no-repeat, var(--keep);
+    color: var(--keep-ink); text-decoration: none; }}
+  .pick-page input:checked + .pick-sheet .pick-num {{ background: none; }}
+  .pick-page:hover .pick-sheet {{ box-shadow: 0 0 0 2px var(--keep-hover); }}
+  .pick-page input:focus-visible + .pick-sheet {{ outline: 3px solid var(--keep);
+                                                   outline-offset: 3px; }}
   .pick-hint, .pick-count {{ margin: .25rem 0 0; color: var(--muted); font-size: .92rem; }}
-  .pick-count {{ margin-top: 1rem; }}
+  .pick-count {{ margin-top: 1.15rem; }}
+  .pick-count strong {{ color: var(--ink); }}
   .pick button[disabled] {{ cursor: not-allowed; }}
   .fulltext {{ margin-top: 1.5rem; padding-top: 1.25rem; border-top: 1px solid var(--line); }}
 
@@ -584,7 +604,8 @@ PICK_SCRIPT = """<script>
     var total = form.querySelectorAll("input[name=page]").length;
     form.addEventListener("change", function () {
       var checked = form.querySelectorAll("input[name=page]:checked").length;
-      count.textContent = checked + " dari " + total + " halaman dipilih";
+      count.innerHTML = "<strong>" + checked + "</strong> dari " + total +
+        " halaman masuk PDF publik";
       form.querySelectorAll('button[type="submit"]').forEach(function (button) {
         button.disabled = checked === 0;
       });
@@ -603,22 +624,28 @@ def pick_form(ranges, token, file_name):
                 position += 1
                 labels.append(
                     f'<label class="pick-page" title="Hal. {page} di PDF asli">'
-                    f'<input type="checkbox" name="page" value="{page}" checked> '
-                    f"{position}</label>"
+                    f'<input type="checkbox" name="page" value="{page}" checked '
+                    f'aria-label="Halaman {position}, hal. {page} di PDF asli">'
+                    f'<span class="pick-sheet" aria-hidden="true">'
+                    f'<span class="pick-num">{position}</span></span></label>'
                 )
         if labels:
+            spans = ", ".join(f"{a}–{b}" if a != b else f"{a}" for a, b in ranges[key])
             groups.append(
-                f"<fieldset><legend>{UI_LABELS[key]}</legend>{''.join(labels)}</fieldset>"
+                f"<fieldset><legend>{UI_LABELS[key]}"
+                f'<span class="pick-range">hal. {spans}</span></legend>'
+                f'<div class="pick-pages">{"".join(labels)}</div></fieldset>'
             )
     return (
         f'<form class="pick" method="get" action="/view/{token}/{tail}" target="_blank">'
         "<h3>Halaman PDF Publik</h3>"
-        '<p class="pick-hint">Hapus centang pada halaman yang tidak perlu. '
+        '<p class="pick-hint">Klik halaman yang tidak perlu. '
+        "Halaman bergaris tidak masuk PDF publik. "
         "Nomor halaman sesuai urutan di PDF publik awal.</p>"
         '<input type="hidden" name="select" value="1">'
         f"{''.join(groups)}"
         f'<p id="pick-count" class="pick-count" aria-live="polite">'
-        f"{position} dari {position} halaman dipilih</p>"
+        f"<strong>{position}</strong> dari {position} halaman masuk PDF publik</p>"
         '<div class="actions">'
         '<button type="submit">Lihat PDF Publik'
         '<span class="sr-only"> (tab baru)</span></button>'
@@ -1138,8 +1165,13 @@ def selftest():
         assert page.count('name="page"') == 6
         assert (
             '<label class="pick-page" title="Hal. 9 di PDF asli">'
-            '<input type="checkbox" name="page" value="9" checked> 5</label>'
+            '<input type="checkbox" name="page" value="9" checked '
+            'aria-label="Halaman 5, hal. 9 di PDF asli">'
+            '<span class="pick-sheet" aria-hidden="true">'
+            '<span class="pick-num">5</span></span></label>'
         ) in page
+        assert 'Halaman Awal<span class="pick-range">hal. 1–2</span>' in page
+        assert 'Bab Terakhir<span class="pick-range">hal. 9</span>' in page
         assert "Nomor halaman sesuai urutan di PDF publik awal." in page
         assert '<input type="hidden" name="select" value="1">' in page
         assert f'action="/view/{token}/Skripsi%20A_NONFULLTEXT.pdf"' in page
@@ -1147,7 +1179,7 @@ def selftest():
             f'formaction="/download/{token}/Skripsi%20A_NONFULLTEXT.pdf" '
             'formtarget="_self"'
         ) in page
-        assert "6 dari 6 halaman dipilih" in page
+        assert "<strong>6</strong> dari 6 halaman masuk PDF publik" in page
 
         public = tmp / "public.pdf"
         public.write_bytes(make_test_pdf([101, 102, 103, 104]))
