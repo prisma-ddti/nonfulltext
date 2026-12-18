@@ -39,6 +39,7 @@ The source carries no comments. Before changing a pattern, read `git log -p -S '
 
 Run `python3 splitter.py --selftest`; it prints `selftest ok` or fails on an assert.
 Run `python3 metadata.py --selftest` too; it prints `metadata selftest ok`.
+Run `python3 server.py --selftest` too; it prints `server selftest ok`, and its PDF round trips run only when `qpdf` and `pdftotext` are installed.
 Metadata fixtures use synthetic names and text, never content copied from `examples/` PDFs.
 Every detection change ships with a new fixture in `selftest()` that fails before the change and passes after.
 Fixtures copy text exactly as `pdftotext` returned it, transposed Arabic and bidi controls included, so a test goes red if a pattern is "corrected" back to proper spelling.

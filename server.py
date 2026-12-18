@@ -14,6 +14,7 @@ reverse proxy already serves the intranet.
 
 import argparse
 import html
+import http.client
 import os
 import shutil
 import sys
@@ -25,7 +26,7 @@ from email.parser import BytesParser
 from email.policy import default as email_policy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).parent))
 from metadata import extract_metadata  # noqa: E402
@@ -217,6 +218,8 @@ PAGE = """<!doctype html>
                   cursor: pointer; }}
   button:hover, .btn:hover {{ background: var(--keep-hover); }}
   button[disabled] {{ opacity: .65; cursor: progress; }}
+  .alt {{ background: var(--paper); color: var(--keep); border: 1px solid var(--keep); }}
+  .alt:hover {{ background: var(--keep-soft); }}
   .status {{ display: flex; align-items: center; gap: .6rem; margin: 0;
              color: var(--muted); font-size: .95rem; }}
   .status[hidden] {{ display: none; }}
@@ -589,8 +592,12 @@ def result_page(name, total, ranges, guessed, token, blank, meta=None):
 
     actions = '<a href="/">Proses berkas lain</a>'
     if token:
+        tail = quote(f"{Path(name).stem}_NONFULLTEXT.pdf", safe="")
         actions = (
-            f'<a class="btn" href="/download/{token}">Unduh PDF Publik</a>' + actions
+            f'<a class="btn" href="/view/{token}/{tail}" target="_blank" rel="noopener">'
+            'Lihat PDF Publik<span class="sr-only"> (tab baru)</span></a>'
+            f'<a class="btn alt" href="/download/{token}/{tail}">Unduh PDF Publik</a>'
+            + actions
         )
 
     check = ""
@@ -619,52 +626,59 @@ def result_page(name, total, ranges, guessed, token, blank, meta=None):
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "ThesisSplitter/1.0"
-    results: OrderedDict[str, tuple[Path, str]] = OrderedDict()
+    results: OrderedDict[str, dict] = OrderedDict()
     results_lock = threading.Lock()
     workdir: Path
 
-    def reply(self, status, payload, ctype="text/html; charset=utf-8", filename=None):
+    def reply(self, status, payload, ctype="text/html; charset=utf-8"):
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(payload)))
-        if filename:
-            plain = "".join(
-                c for c in filename if " " <= c <= "~" and c not in '"\\'
-            ).strip()
-            self.send_header(
-                "Content-Disposition",
-                f'attachment; filename="{plain or "output.pdf"}"; '
-                f"filename*=UTF-8''{quote(filename)}",
-            )
         self.end_headers()
         self.wfile.write(payload)
 
-    def do_GET(self):
-        if self.path == "/":
-            self.reply(200, form_page())
-        elif self.path.startswith("/download/"):
-            with self.results_lock:
-                entry = self.results.get(self.path[len("/download/") :])
+    def send_pdf(self, path, name, inline):
+        with path.open("rb") as f:
+            plain = "".join(
+                c for c in name if " " <= c <= "~" and c not in '"\\'
+            ).strip()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Length", str(os.fstat(f.fileno()).st_size))
+            self.send_header(
+                "Content-Disposition",
+                f'{"inline" if inline else "attachment"}; '
+                f'filename="{plain or "output.pdf"}"; '
+                f"filename*=UTF-8''{quote(name)}",
+            )
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            shutil.copyfileobj(f, self.wfile)
+
+    def serve_result(self, url, inline):
+        parts = url.path.split("/")
+        token = parts[2] if len(parts) > 2 else ""
+        with self.results_lock:
+            entry = self.results.get(token)
+        try:
             if not entry:
-                self.reply(
-                    404,
-                    form_page(
-                        "Berkas hasil sudah kedaluwarsa. Unggah ulang berkas Anda."
-                    ),
-                )
-                return
-            path, name = entry
-            try:
-                data = path.read_bytes()
-            except FileNotFoundError:
-                self.reply(
-                    404,
-                    form_page(
-                        "Berkas hasil sudah kedaluwarsa. Unggah ulang berkas Anda."
-                    ),
-                )
-                return
-            self.reply(200, data, "application/pdf", name)
+                raise FileNotFoundError(token)
+            self.send_pdf(entry["path"], entry["name"], inline)
+        except FileNotFoundError:
+            self.reply(
+                404,
+                form_page("Berkas hasil sudah kedaluwarsa. Unggah ulang berkas Anda."),
+            )
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        if url.path == "/":
+            self.reply(200, form_page())
+        elif url.path.startswith("/view/"):
+            self.serve_result(url, inline=True)
+        elif url.path.startswith("/download/"):
+            self.serve_result(url, inline=False)
         else:
             self.reply(404, form_page("Halaman tidak ditemukan."))
 
@@ -754,15 +768,82 @@ class Handler(BaseHTTPRequestHandler):
             out.replace(keep)
             token = keep.stem
             with self.results_lock:
-                self.results[token] = (keep, f"{Path(name).stem}_NONFULLTEXT.pdf")
+                self.results[token] = {
+                    "path": keep,
+                    "name": f"{Path(name).stem}_NONFULLTEXT.pdf",
+                }
                 while len(self.results) > KEEP_RESULTS:
-                    _, (old, _) = self.results.popitem(last=False)
-                    old.unlink(missing_ok=True)
+                    _, old = self.results.popitem(last=False)
+                    old["path"].unlink(missing_ok=True)
 
         self.reply(200, result_page(name, total, ranges, guessed, token, blank, meta))
 
     def log_message(self, format, *args):  # noqa: A002
         sys.stderr.write(f"{self.address_string()} {format % args}\n")
+
+
+def selftest():
+    """Run HTTP round trips against a local server and print "server selftest ok"."""
+    ranges = {
+        "front_matter": [(1, 2)],
+        "first_chapter": [(5, 6)],
+        "last_chapter": [(9, 9)],
+        "bibliography": [(10, 10)],
+    }
+    with tempfile.TemporaryDirectory() as tmp_name:
+        tmp = Path(tmp_name)
+        Handler.workdir = tmp
+        Handler.log_message = lambda *args: None
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        def get(path):
+            conn = http.client.HTTPConnection(
+                "127.0.0.1", server.server_address[1], timeout=60
+            )
+            conn.request("GET", path)
+            resp = conn.getresponse()
+            body = resp.read()
+            conn.close()
+            return resp.status, resp, body
+
+        stored = tmp / "stored.pdf"
+        stored.write_bytes(b"%PDF-1.4\n%selftest\n")
+        file_name = 'Skripsi "Ahmad" ب_NONFULLTEXT.pdf'
+        token = "a" * 32
+        Handler.results[token] = {"path": stored, "name": file_name}
+        tail = quote(file_name, safe="")
+
+        status, resp, body = get(f"/view/{token}/{tail}")
+        assert status == 200 and body == stored.read_bytes(), status
+        assert resp.getheader("Content-Type") == "application/pdf"
+        disposition = resp.getheader("Content-Disposition")
+        assert disposition.startswith(
+            'inline; filename="Skripsi Ahmad _NONFULLTEXT.pdf"'
+        ), disposition
+        assert f"filename*=UTF-8''{quote(file_name)}" in disposition, disposition
+        assert resp.getheader("Cache-Control") == "no-store"
+        assert resp.getheader("X-Content-Type-Options") == "nosniff"
+
+        status, resp, _ = get(f"/download/{token}/{tail}")
+        assert status == 200
+        assert resp.getheader("Content-Disposition").startswith("attachment;")
+
+        status, _, body = get(f"/view/{'b' * 32}/x.pdf")
+        assert status == 404 and b"kedaluwarsa" in body, status
+
+        page = result_page("Skripsi A.pdf", 20, ranges, set(), token, 0).decode()
+        assert f"/view/{token}/Skripsi%20A_NONFULLTEXT.pdf" in page
+        assert f"/download/{token}/Skripsi%20A_NONFULLTEXT.pdf" in page
+        assert 'target="_blank"' in page
+
+        stored.unlink()
+        status, _, _ = get(f"/download/{token}/{tail}")
+        assert status == 404, status
+
+        server.shutdown()
+        server.server_close()
+    print("server selftest ok")
 
 
 def load_dotenv(path):
@@ -787,6 +868,9 @@ def load_dotenv(path):
 
 
 def main(argv):
+    if "--selftest" in argv:
+        selftest()
+        return 0
     parser = argparse.ArgumentParser(
         description="Web front end for thesis section detection.",
         epilog="Binding to a LAN address exposes the tool to that network. "

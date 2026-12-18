@@ -22,3 +22,4 @@ jobs:
         run: |
           python3 splitter.py --selftest
           python3 metadata.py --selftest
+          python3 server.py --selftest
