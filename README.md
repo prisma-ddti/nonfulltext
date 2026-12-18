@@ -87,6 +87,9 @@ The result page has a `Lihat` button and an `Unduh` button for each output PDF.
 `Lihat` opens the PDF in a new browser tab without saving it, so staff can check it first, and `Unduh` saves the file for the DSpace upload.
 PDF responses carry `Cache-Control: no-store`, so the browser does not keep them in its disk cache.
 Staff browsers must open PDFs in the browser instead of downloading them, which is the default in Chrome, Edge, and Firefox.
+Under `Halaman PDF Publik`, the result page lists every page of the public PDF with a checkbox.
+Clear a checkbox to leave that page out; `Lihat` and `Unduh` then use only the checked pages.
+The list holds only the detected public pages, so staff can remove pages but cannot add them.
 
 After each run, the result page shows a collapsed panel named `Draf metadata untuk DSpace`.
 It holds editable draft values for the title, the author (`Last, First`), and the Indonesian abstract, which `metadata.py` extracts from the PDF.

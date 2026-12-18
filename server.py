@@ -15,6 +15,7 @@ reverse proxy already serves the intranet.
 import argparse
 import html
 import http.client
+import json
 import os
 import re
 import shutil
@@ -27,7 +28,7 @@ from email.parser import BytesParser
 from email.policy import default as email_policy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).parent))
 from metadata import extract_metadata  # noqa: E402
@@ -38,6 +39,8 @@ from splitter import (
     WATERMARK_PATH_ENV,
     emit_fulltext_pdf,
     emit_public_pdf,
+    emit_subset_pdf,
+    page_sizes_from_json,
     preload_watermark,
     propose_ranges,
     read_objects,
@@ -45,6 +48,7 @@ from splitter import (
     resolve_watermark,
     run_qpdf,
     scanned_pages,
+    subset_spec,
 )
 
 MAX_UPLOAD = 150 * 1024 * 1024
@@ -253,6 +257,15 @@ PAGE = """<!doctype html>
   .warn {{ margin: .9rem 0; padding: .75rem 1rem; border-left: 4px solid var(--warn);
            background: var(--warn-bg); color: var(--warn); font-size: .95rem; }}
 
+  .pick {{ margin-top: 1.25rem; }}
+  .pick fieldset {{ display: flex; flex-wrap: wrap; gap: .4rem .9rem;
+                    margin: 1rem 0 0; padding: 0; border: 0; }}
+  .pick legend {{ padding: 0; margin-bottom: .4rem; font-weight: 600; font-size: .95rem; }}
+  .pick-page {{ display: inline-flex; align-items: center; gap: .3rem; width: 3.5rem;
+                font-variant-numeric: tabular-nums; cursor: pointer; }}
+  .pick-hint, .pick-count {{ margin: .25rem 0 0; color: var(--muted); font-size: .92rem; }}
+  .pick-count {{ margin-top: 1rem; }}
+  .pick button[disabled] {{ cursor: not-allowed; }}
   .fulltext {{ margin-top: 1.5rem; padding-top: 1.25rem; border-top: 1px solid var(--line); }}
 
   .summary {{ margin: 0 0 1.15rem; color: var(--muted); }}
@@ -564,6 +577,58 @@ def meta_panel(meta):
     )
 
 
+PICK_SCRIPT = """<script>
+  (function () {
+    var form = document.querySelector("form.pick");
+    var count = document.getElementById("pick-count");
+    var total = form.querySelectorAll("input[name=page]").length;
+    form.addEventListener("change", function () {
+      var checked = form.querySelectorAll("input[name=page]:checked").length;
+      count.textContent = checked + " dari " + total + " halaman dipilih";
+      form.querySelectorAll('button[type="submit"]').forEach(function (button) {
+        button.disabled = checked === 0;
+      });
+    });
+  })();
+</script>"""
+
+
+def pick_form(ranges, token, file_name):
+    tail = quote(file_name, safe="")
+    groups, position = [], 0
+    for key in LABELS:
+        labels = []
+        for first, last in ranges[key]:
+            for page in range(first, last + 1):
+                position += 1
+                labels.append(
+                    f'<label class="pick-page" title="Hal. {page} di PDF asli">'
+                    f'<input type="checkbox" name="page" value="{page}" checked> '
+                    f"{position}</label>"
+                )
+        if labels:
+            groups.append(
+                f"<fieldset><legend>{UI_LABELS[key]}</legend>{''.join(labels)}</fieldset>"
+            )
+    return (
+        f'<form class="pick" method="get" action="/view/{token}/{tail}" target="_blank">'
+        "<h3>Halaman PDF Publik</h3>"
+        '<p class="pick-hint">Hapus centang pada halaman yang tidak perlu. '
+        "Nomor halaman sesuai urutan di PDF publik awal.</p>"
+        '<input type="hidden" name="select" value="1">'
+        f"{''.join(groups)}"
+        f'<p id="pick-count" class="pick-count" aria-live="polite">'
+        f"{position} dari {position} halaman dipilih</p>"
+        '<div class="actions">'
+        '<button type="submit">Lihat PDF Publik'
+        '<span class="sr-only"> (tab baru)</span></button>'
+        f'<button type="submit" class="alt" formaction="/download/{token}/{tail}" '
+        'formtarget="_self">Unduh PDF Publik</button>'
+        '<a href="/">Proses berkas lain</a>'
+        "</div></form>"
+    )
+
+
 def fulltext_panel(token, file_name):
     tail = quote(file_name, safe="")
     return (
@@ -630,14 +695,10 @@ def result_page(name, total, ranges, guessed, token, blank, meta=None, full_toke
     else:
         summary = f"Tidak ada bagian yang terdeteksi dari {total} halaman."
 
-    actions = '<a href="/">Proses berkas lain</a>'
+    actions = '<div class="actions"><a href="/">Proses berkas lain</a></div>'
     if token:
-        tail = quote(f"{Path(name).stem}_NONFULLTEXT.pdf", safe="")
         actions = (
-            f'<a class="btn" href="/view/{token}/{tail}" target="_blank" rel="noopener">'
-            'Lihat PDF Publik<span class="sr-only"> (tab baru)</span></a>'
-            f'<a class="btn alt" href="/download/{token}/{tail}">Unduh PDF Publik</a>'
-            + actions
+            pick_form(ranges, token, f"{Path(name).stem}_NONFULLTEXT.pdf") + PICK_SCRIPT
         )
 
     check = ""
@@ -658,7 +719,7 @@ def result_page(name, total, ranges, guessed, token, blank, meta=None, full_toke
         f"</tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table>"
         f"{check}"
-        f'<div class="actions">{actions}</div>'
+        f"{actions}"
         f"{fulltext_panel(full_token, f'{Path(name).stem}_FULLTEXT_WATERMARK.pdf') if full_token else ''}"
         f"</section>"
         f"{meta_panel(meta) if meta else ''}"
@@ -702,15 +763,57 @@ class Handler(BaseHTTPRequestHandler):
         token = parts[2] if len(parts) > 2 else ""
         with self.results_lock:
             entry = self.results.get(token)
+        query = parse_qs(url.query, keep_blank_values=True)
+        out = None
         try:
             if not entry:
                 raise FileNotFoundError(token)
-            self.send_pdf(entry["path"], entry["name"], inline)
+            path = entry["path"]
+            if "kept" in entry and "select" in query:
+                kept = entry["kept"]
+                try:
+                    selected = {int(page) for page in query.get("page", [])}
+                    subset_spec(kept, selected)
+                except ValueError:
+                    self.reply(
+                        400,
+                        form_page(
+                            "Pilihan halaman tidak valid. "
+                            "Pilih minimal satu halaman dari daftar."
+                        ),
+                    )
+                    return
+                if selected != set(kept):
+                    if not path.exists():
+                        raise FileNotFoundError(path)
+                    out = self.workdir / f"{uuid.uuid4().hex}.pdf"
+                    emit_subset_pdf(path, kept, selected, entry["total"], out)
+                    path = out
+            self.send_pdf(path, entry["name"], inline)
         except FileNotFoundError:
             self.reply(
                 404,
                 form_page("Berkas hasil sudah kedaluwarsa. Unggah ulang berkas Anda."),
             )
+        except RuntimeError as exc:
+            self.log_message("page selection failed: %s", exc)
+            if entry["path"].exists():
+                self.reply(
+                    500,
+                    form_page(
+                        "PDF tidak dapat dibuat. Coba lagi, atau unggah ulang berkas Anda."
+                    ),
+                )
+            else:
+                self.reply(
+                    404,
+                    form_page(
+                        "Berkas hasil sudah kedaluwarsa. Unggah ulang berkas Anda."
+                    ),
+                )
+        finally:
+            if out:
+                out.unlink(missing_ok=True)
 
     def do_GET(self):
         url = urlsplit(self.path)
@@ -825,7 +928,15 @@ class Handler(BaseHTTPRequestHandler):
                 meta = None
             if any(ranges.values()):
                 out, _ = emit_public_pdf(upload, ranges, total, wm)
-                outputs.append((out, f"{stem}_NONFULLTEXT.pdf", {}))
+                kept = tuple(
+                    p
+                    for spans in ranges.values()
+                    for a, b in spans
+                    for p in range(a, b + 1)
+                )
+                outputs.append(
+                    (out, f"{stem}_NONFULLTEXT.pdf", {"kept": kept, "total": total})
+                )
 
         if wm:
             outputs.append(
@@ -1022,6 +1133,81 @@ def selftest():
                         os.environ.pop(key, None)
                     else:
                         os.environ[key] = value
+
+        page = result_page("Skripsi A.pdf", 20, ranges, set(), token, 0).decode()
+        assert page.count('name="page"') == 6
+        assert (
+            '<label class="pick-page" title="Hal. 9 di PDF asli">'
+            '<input type="checkbox" name="page" value="9" checked> 5</label>'
+        ) in page
+        assert "Nomor halaman sesuai urutan di PDF publik awal." in page
+        assert '<input type="hidden" name="select" value="1">' in page
+        assert f'action="/view/{token}/Skripsi%20A_NONFULLTEXT.pdf"' in page
+        assert (
+            f'formaction="/download/{token}/Skripsi%20A_NONFULLTEXT.pdf" '
+            'formtarget="_self"'
+        ) in page
+        assert "6 dari 6 halaman dipilih" in page
+
+        public = tmp / "public.pdf"
+        public.write_bytes(make_test_pdf([101, 102, 103, 104]))
+        pick = "c" * 32
+        Handler.results[pick] = {
+            "path": public,
+            "name": "Skripsi A_NONFULLTEXT.pdf",
+            "size": public.stat().st_size,
+            "kept": (1, 2, 7, 8),
+            "total": 20,
+        }
+        base = f"/view/{pick}/Skripsi%20A_NONFULLTEXT.pdf"
+        for query in ("", "?select=1&page=1&page=2&page=7&page=8"):
+            status, _, body = get(base + query)
+            assert status == 200 and body == public.read_bytes(), query
+        for query in (
+            "?select=1",
+            "?select=1&page=",
+            "?select=1&page=3",
+            "?select=1&page=abc",
+        ):
+            status, resp, _ = get(base + query)
+            assert status == 400, query
+            assert resp.getheader("Content-Type").startswith("text/html"), query
+
+        gone = "d" * 32
+        Handler.results[gone] = {**Handler.results[pick], "path": tmp / "gone.pdf"}
+        status, _, body = get(f"/view/{gone}/x.pdf?select=1&page=1")
+        assert status == 404 and b"kedaluwarsa" in body, status
+
+        if shutil.which("qpdf"):
+            broken = tmp / "broken.pdf"
+            broken.write_bytes(b"not a pdf")
+            bad = "e" * 32
+            Handler.results[bad] = {**Handler.results[pick], "path": broken}
+            status, resp, body = get(f"/view/{bad}/x.pdf?select=1&page=1")
+            assert status == 500 and b"PDF tidak dapat dibuat" in body, status
+            assert resp.getheader("Content-Type").startswith("text/html")
+
+            def widths(data):
+                out = tmp / "widths.pdf"
+                out.write_bytes(data)
+                dump = json.loads(
+                    run_qpdf(
+                        "--json=2", "--json-key=pages", "--json-key=qpdf", str(out)
+                    )
+                )
+                return [w for w, _ in page_sizes_from_json(dump)], out
+
+            status, _, body = get(base + "?select=1&page=1&page=8")
+            found, out = widths(body)
+            assert status == 200 and found == [101.0, 104.0], found
+            info = info_of(out)
+            assert info["/NonFulltextPages"] == "u:1-1,8-8", info
+            assert info["/NonFulltextSourcePages"] == "u:20", info
+            status, resp, body = get(f"/download/{pick}/x.pdf?select=1&page=7")
+            assert status == 200 and resp.getheader("Content-Disposition").startswith(
+                "attachment;"
+            )
+            assert widths(body)[0] == [103.0]
 
         server.shutdown()
         server.server_close()

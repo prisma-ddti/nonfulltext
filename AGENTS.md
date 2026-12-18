@@ -60,3 +60,4 @@ Only when the user asks: add `## [X.Y.Z] - <date>` to `CHANGELOG.md`, then push 
 - Calls to `pdftotext` and `qpdf` carry `timeout=TIMEOUT`, because the PDFs are untrusted.
 - Metadata values come from untrusted PDFs: `server.py` escapes them with `html.escape(value, quote=True)` and the copy buttons reference fields by id.
 - The web server has no authentication and binds to `127.0.0.1` by default; it is meant for the library LAN only.
+- The web UI page selection only removes pages: `subset_spec` rejects any page outside the detected public pages, and `emit_subset_pdf` cuts the stored public PDF, so the watermark is never applied twice.

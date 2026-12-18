@@ -688,6 +688,31 @@ def emit_fulltext_pdf(pdf_path, watermark_path):
     return out
 
 
+def subset_spec(kept, selected):
+    """Return (qpdf spec by position in the public PDF, the same pages by source number).
+
+    kept lists the source pages of the public PDF in its page order.
+    Raise ValueError when selected is empty or holds a page outside kept.
+    """
+    if not selected or not selected <= set(kept):
+        raise ValueError(f"invalid page selection: {sorted(selected)}")
+
+    def spec(numbers):
+        return ",".join(f"{a}-{b}" for a, b in group_pages(numbers))
+
+    positions = [i for i, page in enumerate(kept, start=1) if page in selected]
+    return spec(positions), spec([page for page in kept if page in selected])
+
+
+def emit_subset_pdf(public_pdf, kept, selected, source_pages, out):
+    """Write the selected pages of the stored public PDF to out with the public Info dictionary."""
+    public_spec, source_spec = subset_spec(kept, selected)
+    run_qpdf(str(public_pdf), "--pages", str(public_pdf), public_spec, "--", str(out))
+    if not out.exists():
+        raise RuntimeError("qpdf failed: no output file")
+    write_metadata(out, source_spec, source_pages)
+
+
 def emit_public_pdf(pdf_path, ranges, source_pages, watermark=None):
     """Write one PDF that holds all public sections in document order.
 
@@ -1301,6 +1326,15 @@ def selftest():
             os.environ.pop(WATERMARK_PATH_ENV, None)
         else:
             os.environ[WATERMARK_PATH_ENV] = saved_wm_path
+
+    assert subset_spec((1, 2, 7, 8, 9, 10), {1, 8, 9}) == ("1-1,4-5", "1-1,8-9")
+    assert subset_spec((1, 2, 7, 8), {1, 2, 7, 8}) == ("1-4", "1-2,7-8")
+    for bad in (set(), {3}, {1, 11}):
+        try:
+            subset_spec((1, 2, 7, 8, 9, 10), bad)
+            assert False, bad
+        except ValueError:
+            pass
 
     print("selftest ok")
 
